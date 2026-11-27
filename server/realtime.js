@@ -27,4 +27,9 @@ function pulse() {
   return send("pulse", "changed");
 }
 
-module.exports = { broadcast, pulse };
+// chat screens only: says "something changed", never what — they fetch it with their own permissions
+function chatPing() {
+  return send("chat", "changed");
+}
+
+module.exports = { broadcast, pulse, chatPing };

@@ -24,7 +24,7 @@ V.dashboard = async (el) => {
     </div></div>
 
     <div class="grid g-3 mt">
-      ${T.stat("Total Employees", d.total, "users", "indigo", `${d.departments.length} departments`)}
+      ${T.stat("Total Employees", d.total, "users", "indigo")}
       ${T.stat("Present Today", d.present, "check", "green", `<b style="color:var(--green)">${rate}%</b> attendance`)}
       ${T.stat("In Meeting", d.in_meeting, "video", "pink", `${d.meetings_today.length} meetings scheduled today`)}
     </div>
@@ -37,15 +37,13 @@ V.dashboard = async (el) => {
 
     <div class="grid g-21 mt">
       <div class="card"><div class="card-h"><h3>Live team status</h3><span class="hint row" style="gap:6px"><span class="live-dot"></span>Auto-refreshing</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Department</th><th>Login</th><th>Status</th></tr></thead><tbody>
-        ${d.live.map((e) => `<tr><td>${T.person(e)}</td><td class="muted">${T.esc(e.department)}</td><td>${T.fmtTime(e.check_in)}</td><td>${T.statusBadge(e.live_status)}</td></tr>`).join("")}
+        <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Login</th><th>Status</th></tr></thead><tbody>
+        ${d.live.map((e) => `<tr><td>${T.person(e)}</td><td>${T.fmtTime(e.check_in)}</td><td>${T.statusBadge(e.live_status)}</td></tr>`).join("")}
         </tbody></table></div></div>
       <div class="grid" style="align-content:start">
         <div class="card"><div class="card-h"><h3>Today's meetings</h3><a class="hint" href="#meetings">View all</a></div>
           <div class="list">${d.meetings_today.length ? d.meetings_today.map((m) => `<div class="li"><div class="time-chip">${T.fmtTime(m.start_time).replace(" ", "<small>")}</small></div>
           <div class="grow"><div class="t">${T.esc(m.title)}</div><div class="s">${T.icon("pin", "i")} ${T.where(m.location, m.state === "Completed")} · ${m.participants} people</div></div></div>`).join("") : `<div class="muted">No meetings today</div>`}</div></div>
-        <div class="card"><div class="card-h"><h3>Departments</h3></div><div class="hbar">
-          ${d.departments.map((x) => `<div class="r"><span>${T.esc(x.label)}</span><div class="progress"><i style="width:${(x.value / d.total) * 100}%"></i></div><span>${x.value}</span></div>`).join("")}</div></div>
       </div>
     </div>
 
@@ -55,113 +53,78 @@ V.dashboard = async (el) => {
     </div></div>`;
 };
 
-/* ---------------- Employees ---------------- */
+/* ---------------- Employee management (lives inside the Organization page's Directory tab) ---------------- */
 const employeeForm = (u = {}) => `<div class="form-grid">
   ${T.field("Full name", "name", u.name)}${T.field("Email", "email", u.email, "email")}
   ${T.field(u.id ? "New password (optional)" : "Password", "password", "", "password")}
-  ${T.select("Role", "role", ME.user.role === "admin" ? ["employee", "manager", "admin"] : ["employee", "manager"], u.role || "employee")}
-  ${T.field("Department", "department", u.department)}${T.field("Designation", "designation", u.designation)}
+  ${T.select("Role", "job_role", ["Engineer", "Team Lead"], u.job_role || (T.peopleCache.get(u.id)?.is_lead ? "Team Lead" : "Engineer"))}
+  ${T.select("Panel access", "role", [["employee", "Work panel"], ["manager", "Manager panel"], ...(ME.user.role === "admin" ? [["admin", "Management panel (full access)"]] : [])], u.role || "employee")}
+  ${T.field("Designation", "designation", u.designation)}
   ${T.field("Phone", "phone", u.phone)}${T.select("Gender", "gender", [["", "—"], "Male", "Female", "Other"], u.gender || "")}
   ${T.field("Address", "address", u.address, "textarea", "full")}${T.field("Joining date", "joined", u.joined || T.today(), "date")}
   ${u.id ? T.select("Account", "active", [["1", "Active"], ["0", "Inactive"]], u.active) : ""}</div>`;
 
-V.employees = async (el) => {
-  const all = await T.api("/api/employees");
-  const pending = can("employees.manage") ? await T.api("/api/registrations") : [];
-  let q = "", role = "";
-  el.innerHTML = `<div>${pending.length ? `<div class="card" style="margin-bottom:20px;border-color:var(--amber, #f59e0b)"><div class="card-h"><h3>Pending approvals</h3><span class="badge b-amber">${pending.length} waiting</span></div>
+
+const genPw = () => { const c = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"; return Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => c[b % c.length]).join(""); };
+const suggestEmail = (name) => {
+  const dom = (ME.user.email.split("@")[1] || "company.com"), slug = name.toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "");
+  return `${slug}@${dom}`;
+};
+// the Directory tab calls these, so adding / editing / removing people and approving sign-ups never needs a second page
+T.adminActions = {
+  pending: () => (can("employees.manage") ? T.api("/api/registrations") : Promise.resolve([])),
+  pendingCard: (pending) => pending.length ? `<div class="card" style="margin-bottom:20px;border-color:var(--amber, #f59e0b)"><div class="card-h"><h3>Pending approvals</h3><span class="badge b-amber">${pending.length} waiting</span></div>
     ${pending.map((p) => `<div class="row between" style="gap:12px;padding:10px 0;border-top:1px solid var(--border);flex-wrap:wrap"><div style="min-width:0"><div class="bold">${T.esc(p.name)}</div>
       <div class="small muted">${T.esc(p.email)} · ${T.esc(p.phone || "no phone")}${p.gender ? " · " + T.esc(p.gender) : ""} · registered ${T.fmtDate(p.joined)}</div>
       ${p.address ? `<div class="small muted" style="white-space:pre-wrap;word-break:break-word">${T.icon("pin")} ${T.esc(p.address)}</div>` : ""}</div>
-      <div class="row" style="gap:8px"><button class="btn btn-sm success" data-reg="${p.id}:approve">Approve</button><button class="btn btn-sm" data-reg="${p.id}:reject">Reject</button></div></div>`).join("")}</div>` : ""}<div class="toolbar"><div class="search">${T.icon("search")}<input class="input" id="q" placeholder="Search name, email, department"></div>
-    <div class="tabs" id="roleTabs">${["", "employee", "manager", "admin"].map((r) => `<button data-r="${r}" class="${r === "" ? "on" : ""}">${r ? r[0].toUpperCase() + r.slice(1) + "s" : "All"}</button>`).join("")}</div>
-    <div class="grow"></div>${can("employees.manage") ? `<button class="btn primary" id="add">${T.icon("plus")}Add employee</button>` : ""}</div>
-    <div class="card"><div class="card-h"><h3>Team directory</h3><span class="hint" id="cnt"></span></div><div class="table-wrap"><table>
-    <thead><tr><th>Employee</th><th>Email</th><th>Department</th><th>Role</th><th>Status</th><th>Joined</th><th>Account</th><th></th></tr></thead><tbody id="tb"></tbody></table></div></div></div>`;
-  const draw = () => {
-    const list = all.filter((u) => (!role || u.role === role) && `${u.name} ${u.email} ${u.department} ${u.designation}`.toLowerCase().includes(q));
-    el.querySelector("#cnt").textContent = `${list.length} people`;
-    el.querySelector("#tb").innerHTML = list.map((u) => `<tr data-row="${u.id}" style="cursor:pointer"><td>${T.person(u)}</td><td class="muted">${T.esc(u.email)}</td><td>${T.esc(u.department)}</td>
-      <td>${T.badge(u.role)}</td><td>${u.role === "employee" ? T.statusBadge(u.status) : "—"}</td><td class="muted">${T.fmtDate(u.joined)}</td><td>${T.badge(u.active ? "Active" : "Inactive")}</td>
-      <td>${can("employees.manage") ? `<div class="actions"><button class="btn btn-ghost" data-e="${u.id}" title="Edit">${T.icon("edit")}</button><button class="btn btn-ghost del" data-d="${u.id}" title="Delete">${T.icon("trash")}</button></div>` : ""}</td></tr>`).join("")
-      || `<tr><td colspan="8" class="empty">No matching people</td></tr>`;
-  };
-  draw();
-  el.querySelector("#q").oninput = (e) => { q = e.target.value.toLowerCase(); draw(); };
-  el.querySelectorAll("#roleTabs button").forEach((b) => (b.onclick = () => { role = b.dataset.r; el.querySelectorAll("#roleTabs button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
-  el.querySelector("#add")?.addEventListener("click", async () => {
+      <div class="row" style="gap:8px"><button class="btn btn-sm success" data-reg="${p.id}:approve">Approve</button><button class="btn btn-sm" data-reg="${p.id}:reject">Reject</button></div></div>`).join("")}</div>` : "",
+  bindPending: (root, pending) => {
+  root.querySelectorAll("[data-reg]").forEach((b) => (b.onclick = async () => {
+      const [id, decision] = b.dataset.reg.split(":"), p = pending.find((x) => x.id == id);
+      let body = { decision };
+      if (decision === "reject") {
+        const f = await T.modal({ title: `Reject ${p.name}?`, submit: "Reject", danger: true, body: `<p class="muted small" style="margin-bottom:10px">An email will go to ${T.esc(p.email)} saying the registration wasn't approved.</p><div class="form-grid">${T.field("Reason (optional, included in the email)", "reason", "", "textarea", "full")}</div>` });
+        if (!f) return; body.reason = f.reason;
+      } else {
+        const f = await T.modal({ title: `Approve ${p.name}`, submit: "Approve & email login details", body: `<p class="muted small" style="margin-bottom:12px">Choose the company login for this employee. It will be emailed to their personal address, <b>${T.esc(p.email)}</b>.</p>
+          <div class="form-grid">${T.field("Company email id", "email", suggestEmail(p.name), "email", "full")}
+          <div class="field full"><label>Password</label><div class="row" style="gap:6px"><input class="input" name="password" id="apw" value="${genPw()}" required minlength="6" autocomplete="off"><button type="button" class="btn" id="regen">Generate</button></div></div>
+          ${T.field("Designation (optional)", "designation", "")}</div>`,
+          onOpen: (ov) => (ov.querySelector("#regen").onclick = () => (ov.querySelector("#apw").value = genPw())) });
+        if (!f) return; body = { decision, ...f };
+      }
+      b.disabled = true;
+      try {
+        const r = await T.api(`/api/registrations/${id}/decision`, { method: "POST", body });
+        if (decision === "reject") T.toast("Registration rejected");
+        else if (r.emailed) T.toast(`Login details emailed to ${r.personal_email}`);
+        else await T.modal({ title: "Approved, but the email wasn't sent", submit: "", body: `<p style="margin-bottom:10px">${T.esc(p.name)}'s account is ready, but the email couldn't be sent${r.error ? ": <span class=\"muted\">" + T.esc(r.error) + "</span>" : ""}. Share these details with them yourself:</p>
+          <div class="card" style="background:var(--surface-2);box-shadow:none"><div><b>Email id:</b> ${T.esc(body.email)}</div><div><b>Password:</b> <code>${T.esc(body.password)}</code></div></div>
+          <p class="small muted" style="margin-top:10px">Set up email in Settings so this happens automatically next time.</p>` });
+        T.reload();
+      } catch (e) { T.toast(e.message, "err"); b.disabled = false; }
+    }));
+  },
+  add: async () => {
     const f = await T.modal({ title: "Add employee", body: employeeForm(), submit: "Create" });
     if (!f) return;
     try { await T.api("/api/employees", { method: "POST", body: f }); T.toast("Employee added"); T.reload(); } catch (e) { T.toast(e.message, "err"); }
-  });
-  const genPw = () => { const c = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"; return Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => c[b % c.length]).join(""); };
-  const suggestEmail = (name) => {
-    const dom = (ME.user.email.split("@")[1] || "company.com"), slug = name.toLowerCase().replace(/[^a-z0-9]+/g, ".").replace(/^\.|\.$/g, "");
-    return `${slug}@${dom}`;
-  };
-  el.querySelectorAll("[data-reg]").forEach((b) => (b.onclick = async () => {
-    const [id, decision] = b.dataset.reg.split(":"), p = pending.find((x) => x.id == id);
-    let body = { decision };
-    if (decision === "reject") {
-      const f = await T.modal({ title: `Reject ${p.name}?`, submit: "Reject", danger: true, body: `<p class="muted small" style="margin-bottom:10px">An email will go to ${T.esc(p.email)} saying the registration wasn't approved.</p><div class="form-grid">${T.field("Reason (optional, included in the email)", "reason", "", "textarea", "full")}</div>` });
-      if (!f) return; body.reason = f.reason;
-    } else {
-      const f = await T.modal({ title: `Approve ${p.name}`, submit: "Approve & email login details", body: `<p class="muted small" style="margin-bottom:12px">Choose the company login for this employee. It will be emailed to their personal address, <b>${T.esc(p.email)}</b>.</p>
-        <div class="form-grid">${T.field("Company email id", "email", suggestEmail(p.name), "email", "full")}
-        <div class="field full"><label>Password</label><div class="row" style="gap:6px"><input class="input" name="password" id="apw" value="${genPw()}" required minlength="6" autocomplete="off"><button type="button" class="btn" id="regen">Generate</button></div></div>
-        ${T.field("Department (optional)", "department", "")}${T.field("Designation (optional)", "designation", "")}</div>`,
-        onOpen: (ov) => (ov.querySelector("#regen").onclick = () => (ov.querySelector("#apw").value = genPw())) });
-      if (!f) return; body = { decision, ...f };
-    }
-    b.disabled = true;
-    try {
-      const r = await T.api(`/api/registrations/${id}/decision`, { method: "POST", body });
-      if (decision === "reject") T.toast("Registration rejected");
-      else if (r.emailed) T.toast(`Login details emailed to ${r.personal_email}`);
-      else await T.modal({ title: "Approved, but the email wasn't sent", submit: "", body: `<p style="margin-bottom:10px">${T.esc(p.name)}'s account is ready, but the email couldn't be sent${r.error ? ": <span class=\"muted\">" + T.esc(r.error) + "</span>" : ""}. Share these details with them yourself:</p>
-        <div class="card" style="background:var(--surface-2);box-shadow:none"><div><b>Email id:</b> ${T.esc(body.email)}</div><div><b>Password:</b> <code>${T.esc(body.password)}</code></div></div>
-        <p class="small muted" style="margin-top:10px">Set up email in Settings so this happens automatically next time.</p>` });
-      T.reload();
-    } catch (e) { T.toast(e.message, "err"); b.disabled = false; }
-  }));
-  const editEmployee = async (u) => {
+  },
+  edit: async (id) => {
+    const u = (await T.api("/api/employees")).find((x) => x.id == id);
+    if (!u) return T.toast("Person not found", "err");
     const f = await T.modal({ title: `Edit ${u.name}`, body: employeeForm(u) });
     if (!f) return;
     if (!f.password) delete f.password;
     if (f.active !== undefined) f.active = Number(f.active);
     try { await T.api(`/api/employees/${u.id}`, { method: "PUT", body: f }); T.toast("Saved"); T.reload(); } catch (e) { T.toast(e.message, "err"); }
-  };
-  const deleteEmployee = async (u) => {
+  },
+  remove: async (id) => {
+    const u = (await T.api("/api/employees")).find((x) => x.id == id);
+    if (!u) return T.toast("Person not found", "err");
     if (!(await T.confirm("Delete employee", `Remove ${u.name}? Their attendance history will be deleted and tasks unassigned.`))) return;
     try { await T.api(`/api/employees/${u.id}`, { method: "DELETE" }); T.toast("Employee removed"); T.reload(); } catch (e) { T.toast(e.message, "err"); }
-  };
-  const viewEmployee = async (u) => {
-    await T.modal({ title: "Employee details", submit: "", wide: true, body: `
-      <div class="row" style="gap:16px;align-items:center;margin-bottom:18px">${T.avatar(u, "lg")}
-        <div style="min-width:0"><h2 style="margin-bottom:2px">${T.esc(u.name)}</h2><div class="muted">${T.esc(u.designation || "—")}${u.department ? " · " + T.esc(u.department) : ""}</div>
-        <div class="row wrap" style="gap:6px;margin-top:8px">${T.badge(u.role)}${T.badge(u.active ? "Active" : "Inactive")}${T.statusBadge(u.status)}</div></div></div>
-      <dl class="kv">
-        <dt>Employee ID</dt><dd>TM-${String(u.id).padStart(4, "0")}</dd>
-        <dt>Email</dt><dd>${T.esc(u.email)}</dd>
-        <dt>Phone</dt><dd>${T.esc(u.phone || "—")}</dd>
-        <dt>Gender</dt><dd>${T.esc(u.gender || "—")}</dd>
-        <dt>Department</dt><dd>${T.esc(u.department || "—")}</dd>
-        <dt>Designation</dt><dd>${T.esc(u.designation || "—")}</dd>
-        <dt>Joined</dt><dd>${T.fmtDate(u.joined)}</dd>
-        <dt>Address</dt><dd style="white-space:pre-wrap">${T.esc(u.address || "—")}</dd>
-      </dl>
-      ${can("employees.manage") ? `<div class="row mt" style="gap:10px"><button type="button" class="btn primary" id="vEdit">${T.icon("edit")}Edit</button><button type="button" class="btn danger" id="vDel">${T.icon("trash")}Delete</button></div>` : ""}`,
-      onOpen: (ov) => {
-        ov.querySelector("#vEdit")?.addEventListener("click", () => { ov.querySelector("[data-x]").click(); editEmployee(u); });
-        ov.querySelector("#vDel")?.addEventListener("click", () => { ov.querySelector("[data-x]").click(); deleteEmployee(u); });
-      } });
-  };
-  el.querySelector("#tb").onclick = async (ev) => {
-    const eb = ev.target.closest("[data-e]"), db = ev.target.closest("[data-d]"), rb = ev.target.closest("[data-row]");
-    if (eb) return editEmployee(all.find((x) => x.id == eb.dataset.e));
-    if (db) return deleteEmployee(all.find((x) => x.id == db.dataset.d));
-    if (rb) return viewEmployee(all.find((x) => x.id == rb.dataset.row));
-  };
+  },
 };
 
 /* ---------------- Tasks ---------------- */
@@ -239,19 +202,20 @@ V.attendance = async (el, date = T.today(), q = "") => {
   const count = (s) => d.records.filter((r) => r.status === s).length;
   el.innerHTML = `<div><div class="toolbar">
       <button class="btn btn-ghost" id="prev">‹</button><input type="date" class="input" id="dt" value="${d.date}" style="width:170px"><button class="btn btn-ghost" id="next">›</button>
-      <button class="btn" id="tdy">Today</button><div class="search">${T.icon("search")}<input class="input" id="q" value="${T.esc(q)}" placeholder="Search name or department"></div>
+      <button class="btn" id="tdy">Today</button><div class="search">${T.icon("search")}<input class="input" id="q" value="${T.esc(q)}" placeholder="Search name"></div>
       <div class="grow"></div><span class="muted bold">${new Date(d.date + "T00:00").toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</span></div>
     <div class="grid g-3">${T.stat("Present", count("Present"), "check", "green")}
       ${T.stat("Absent", count("Absent"), "x", "pink")}${T.stat("On leave / Not marked", count("Leave") + count("Not marked"), "calendar", "cyan")}</div>
     <div class="card mt"><div class="card-h"><h3>Attendance register</h3><span class="hint" id="cnt">Click edit to mark or correct</span></div><div class="table-wrap"><table>
-    <thead><tr><th>Employee</th><th>Department</th><th>Login</th><th>Logout</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody id="tb"></tbody></table></div></div></div>`;
+    <thead><tr><th>Employee</th><th>Login</th><th>Logout</th><th>Hours worked</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody id="tb"></tbody></table></div></div></div>`;
   const draw = () => {
     const ql = q.toLowerCase();
-    const list = d.records.filter((r) => `${r.name} ${r.department}`.toLowerCase().includes(ql));
+    const list = d.records.filter((r) => `${r.name}`.toLowerCase().includes(ql));
     el.querySelector("#cnt").textContent = q ? `${list.length} of ${d.records.length} match "${q}"` : "Click edit to mark or correct";
-    el.querySelector("#tb").innerHTML = list.map((r) => `<tr><td>${T.person(r)}</td><td class="muted">${T.esc(r.department)}</td><td>${T.fmtTime(r.check_in)}</td><td>${T.fmtTime(r.check_out)}</td>
+    el.querySelector("#tb").innerHTML = list.map((r) => `<tr><td>${T.person(r)}</td><td>${T.fmtTime(r.check_in)}</td><td>${T.fmtTime(r.check_out)}</td>
+      <td>${r.check_in ? `<b>${Math.floor(r.worked_minutes / 60)}h ${r.worked_minutes % 60}m</b> <span class="muted small">of ${d.shift_hours}h</span>${r.worked_minutes >= d.shift_hours * 60 ? " " + T.badge("Done") : ""}` : "—"}</td>
       <td>${T.badge(r.status)}</td><td class="muted small">${T.esc(r.note || "")}</td><td><div class="actions"><button class="btn btn-sm" data-u="${r.id}">${T.icon("edit")}Mark</button></div></td></tr>`).join("")
-      || `<tr><td colspan="7" class="empty">No matching employees</td></tr>`;
+      || `<tr><td colspan="8" class="empty">No matching employees</td></tr>`;
     el.querySelectorAll("[data-u]").forEach((b) => (b.onclick = () => markAttendance(b.dataset.u)));
   };
   const go = (nd) => V.attendance(el, nd, q);
@@ -354,7 +318,7 @@ V.reports = async (el, from, to) => {
     <div class="grow"></div><a class="btn primary" href="/api/reports/export?from=${from}&to=${to}">${T.icon("download")}Export CSV</a></div>
     <div class="card mt"><div class="card-h"><h3>Team performance</h3><span class="hint">${T.fmtDate(r.range.from)} – ${T.fmtDate(r.range.to)}</span></div><div class="table-wrap"><table>
       <thead><tr><th>Employee</th><th>Hours</th><th>Avg/day</th><th>Attendance</th><th>Task completion</th><th>Meetings</th></tr></thead><tbody>
-      ${r.employees.map((e) => `<tr><td>${T.person(e, e.department)}</td><td class="bold">${e.hours}</td><td>${e.avg_hours}h</td>
+      ${r.employees.map((e) => `<tr><td>${T.person(e, e.designation)}</td><td class="bold">${e.hours}</td><td>${e.avg_hours}h</td>
       <td style="min-width:130px"><div class="row" style="gap:8px"><div class="progress" style="flex:1"><i style="width:${e.attendance_rate}%"></i></div><span class="small bold">${e.attendance_rate}%</span></div></td>
       <td style="min-width:130px"><div class="row" style="gap:8px"><div class="progress" style="flex:1"><i style="width:${e.completion_rate}%;background:linear-gradient(90deg,#10b981,#34d399)"></i></div><span class="small bold">${e.completion_rate}%</span></div></td>
       <td>${e.meetings}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No employees yet</td></tr>'}</tbody></table></div></div>
@@ -363,7 +327,7 @@ V.reports = async (el, from, to) => {
       ${T.stat("Absent days", sum("absent"), "x", "pink")}</div>
     <div class="card mt"><div class="card-h"><h3>Attendance history</h3><span class="hint">${r.records.length} records</span></div><div class="table-wrap"><table>
       <thead><tr><th>Date</th><th>Employee</th><th>Login</th><th>Logout</th><th>Hours</th><th>Status</th></tr></thead><tbody>
-      ${r.records.map((x) => `<tr><td class="bold">${T.fmtDate(x.date)}</td><td>${T.person(x, x.department)}</td><td>${T.fmtTime(x.check_in)}</td><td>${T.fmtTime(x.check_out)}</td><td>${x.hours ? x.hours + "h" : "—"}</td><td>${T.badge(x.status)}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No attendance records</td></tr>'}</tbody></table></div></div>
+      ${r.records.map((x) => `<tr><td class="bold">${T.fmtDate(x.date)}</td><td>${T.person(x)}</td><td>${T.fmtTime(x.check_in)}</td><td>${T.fmtTime(x.check_out)}</td><td>${x.hours ? x.hours + "h" : "—"}</td><td>${T.badge(x.status)}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No attendance records</td></tr>'}</tbody></table></div></div>
     <h3 style="margin:26px 0 14px">Task completion</h3>
     <div class="grid g-3">${T.stat("Tasks approved", r.totals.tasks_done, "zap", "cyan")}${T.stat("Total tasks", sum("tasks_total"), "list", "indigo")}
       ${T.stat("Completion rate", (sum("tasks_total") ? Math.round((100 * r.totals.tasks_done) / sum("tasks_total")) : 0) + "%", "check", "green")}</div>
@@ -384,7 +348,7 @@ V.settings = async (el) => {
   const ro = can("settings.manage") ? "" : "disabled";
   el.innerHTML = `<div class="grid g-2"><form class="card" id="sf"><div class="card-h"><h3>Company & work hours</h3>${ro ? '<span class="badge b-gray">Read only</span>' : ""}</div>
     <div class="form-grid">${T.field("Company name", "company_name", s.company_name, "text", "full " + ro)}
-    ${T.field("Work starts", "work_start", s.work_start, "time", ro)}${T.field("Work ends", "work_end", s.work_end, "time", ro)}
+    ${T.field("Hours each employee must work per day", "shift_hours", s.shift_hours || "9", "number", "full step=0.5 min=1 max=24 " + ro)}
     ${T.select("Week starts on", "week_start", ["Monday", "Sunday"], s.week_start, ro)}
     ${T.field("Timezone", "timezone", s.timezone, "text", "full " + ro)}</div>
     ${ro ? "" : `<button class="btn primary mt">${T.icon("tick")}Save settings</button>`}</form>
@@ -442,6 +406,7 @@ const renderEmailSettings = async (el) => {
 /* ---------------- Permissions ---------------- */
 V.project = (el) => T.projectView(el, ME.user);
 V.organization = (el) => T.orgView(el);
+V.chat = (el) => T.chatView(el);
 
 V.permissions = async (el) => {
   const { perms, employee_perms } = await T.api("/api/permissions");
@@ -481,15 +446,15 @@ T.boot("admin", async (me) => {
     me, tagline: me.user.role === "admin" ? "Admin Console" : "Manager Console", views: V,
     nav: [
       { id: "dashboard", label: "Dashboard", icon: "grid", refresh: 30000 },
-      { id: "employees", label: "Employee Management", icon: "users", perm: "employees.view", title: "Employee Management" },
-      { id: "organization", label: "Organization", icon: "network", perm: "directory.view", sub: "Employee directory, organization chart and teams" },
+      { id: "organization", label: "Employee Management", icon: "users", perm: "directory.view", title: "Employee Management", sub: "People, organization chart and teams — all in one place" },
+      { id: "chat", label: "Chat", icon: "chat", perm: "directory.view", sub: "Direct messages, groups, invitations and join requests" },
       { id: "tasks", label: "Task Management", icon: "list", perm: "tasks.manage" },
       { id: "attendance", label: "Attendance", icon: "check", perm: "attendance.manage" },
       { id: "meetings", label: "Meeting Management", icon: "video", perm: "meetings.manage" },
       { id: "reports", label: "Reports & Analytics", icon: "chart", perm: "reports.view" },
       { id: "settings", label: "Settings", icon: "cog", sub: "System preferences and account" },
       { id: "permissions", label: "Permissions", icon: "shield", sub: "Role-based access control" },
-      { id: "project", label: "Project", icon: "folder", sub: "Share files with your team" },
+      { id: "project", label: "Project Data", icon: "folder", sub: "Share files with your team" },
     ],
   });
 });

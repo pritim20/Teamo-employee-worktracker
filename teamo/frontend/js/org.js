@@ -1,7 +1,7 @@
 /* Teamo – employee directory, organization chart and team management (shared by both panels) */
 
-const roleLabel = (p) => (p.role === "admin" ? "Admin" : p.role === "manager" ? "Manager" : p.is_lead ? "Team Lead" : "Employee");
-const roleBadge = (p) => `<span class="badge b-${p.role === "admin" ? "violet" : p.role === "manager" ? "blue" : p.is_lead ? "amber" : "gray"}">${roleLabel(p)}</span>`;
+const roleLabel = (p) => T.jobRole(p);
+const roleBadge = (p) => `<span class="badge b-${roleLabel(p) === "Team Lead" ? "amber" : "gray"}">${roleLabel(p)}</span>`;
 const canManageTeams = () => !!T.me?.perms.includes("teams.manage");
 // chips that open a person's profile; every list below uses these so any name is clickable
 const chip = (p, sub) => `<button type="button" class="pchip" data-person="${p.id}">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small>${T.esc(sub ?? p.designation ?? "")}</small></span></button>`;
@@ -47,6 +47,8 @@ T.personModal = async (startId) => {
     const p = e.target.closest("[data-person]");
     if (p) { stack.push(openPerson); load(Number(p.dataset.person)); }
     if (e.target.closest("[data-back]")) load(stack.pop());
+    const pa = e.target.closest("[data-pact]");
+    if (pa) { const id = openPerson; close(); T.adminActions[pa.dataset.pact](id); return; }
     const ph = e.target.closest("[data-photo]");
     if (ph) (async () => { if (await (ph.dataset.photo === "set" ? T.pickPhoto(openPerson) : T.removePhoto(openPerson))) load(openPerson, true); })();
   });
@@ -55,14 +57,14 @@ T.personModal = async (startId) => {
     let p;
     const hint = !quiet && T.peopleCache.get(id);
     if (hint) { // show who it is straight away; the details fill in a moment later
-      body.innerHTML = `${stack.length ? `<button type="button" class="btn btn-sm" data-back style="margin-bottom:12px">← Back</button>` : ""}<div class="phead">${T.avatar(hint, "lg")}<div style="min-width:0"><h2>${T.esc(hint.name)}</h2><div class="muted">${T.esc(hint.designation || "—")}${hint.department ? " · " + T.esc(hint.department) : ""}</div><div class="row" style="gap:6px;margin-top:8px">${roleBadge(hint)}</div></div></div><div class="psec"><div class="muted">Loading details…</div></div>`;
+      body.innerHTML = `${stack.length ? `<button type="button" class="btn btn-sm" data-back style="margin-bottom:12px">← Back</button>` : ""}<div class="phead">${T.avatar(hint, "lg")}<div style="min-width:0"><h2>${T.esc(hint.name)}</h2><div class="muted">${T.esc(hint.designation || "—")}</div><div class="row" style="gap:6px;margin-top:8px">${roleBadge(hint)}</div></div></div><div class="psec"><div class="muted">Loading details…</div></div>`;
       openPerson = id;
     }
     try { p = await T.api(`/api/org/people/${id}`); } catch (e) { if (!quiet) T.toast(e.message, "err"); close(); return; }
     openPerson = id;
     const w = p.work, scroll = body.scrollTop;
     body.innerHTML = `${stack.length ? `<button type="button" class="btn btn-sm" data-back style="margin-bottom:12px">← Back</button>` : ""}
-      <div class="phead">${T.avatar(p, "lg")}<div style="min-width:0"><h2>${T.esc(p.name)}</h2><div class="muted">${T.esc(p.designation || "—")}${p.department ? " · " + T.esc(p.department) : ""}</div>
+      <div class="phead">${T.avatar(p, "lg")}<div style="min-width:0"><h2>${T.esc(p.name)}</h2><div class="muted">${T.esc(p.designation || "—")}</div>
         <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">${roleBadge(p)}${T.statusBadge(p.live_status)}</div>
         ${T.me && (T.me.user.id === p.id || T.me.perms.includes("employees.manage")) ? T.photoControl(p) : ""}</div></div>
       <div class="psec"><h4>Work status</h4>
@@ -72,10 +74,11 @@ T.personModal = async (startId) => {
         ${row("Reports to", p.reports_to ? chip(p.reports_to) : '<span class="muted">Nobody (top of the chart)</span>')}
         ${p.led_teams.length ? row("Leads", p.led_teams.map((t) => `<span class="pill">${T.esc(t.name)} · ${t.size} members</span>`).join("")) : ""}
         ${row(p.reports.length ? `Direct reports (${p.reports.length})` : "Direct reports", p.reports.length ? `<div class="pchips">${p.reports.map((r) => chip(r, `${r.designation || ""}${r.projects.length ? " · " + r.projects.slice(0, 2).join(", ") : ""}`)).join("")}</div>` : '<span class="muted">None</span>')}</div>
-      <div class="psec"><h4>Teams</h4>${p.teams.length ? p.teams.map((t) => row(T.esc(t.name), `<span class="muted small">${T.esc(t.department || "No department")} · ${t.size} members</span> ${t.lead && !t.you_lead ? `<div style="margin-top:6px"><small class="muted">Team lead</small>${chip(t.lead)}</div>` : '<span class="badge b-amber">Team Lead</span>'}`)).join("") : '<span class="muted">Not in a team yet</span>'}</div>
+      <div class="psec"><h4>Teams</h4>${p.teams.length ? p.teams.map((t) => row(T.esc(t.name), `<span class="muted small">${t.size} members</span> ${t.lead && !t.you_lead ? `<div style="margin-top:6px"><small class="muted">Team lead</small>${chip(t.lead)}</div>` : '<span class="badge b-amber">Team Lead</span>'}`)).join("") : '<span class="muted">Not in a team yet</span>'}</div>
       <div class="psec"><h4>Projects</h4>${p.projects.length ? `<div class="pills">${projectChips(p.projects)}</div>` : '<span class="muted">No projects assigned</span>'}</div>
       <div class="psec"><h4>Contact</h4>${p.contact ? `<dl class="kv"><dt>Company email</dt><dd>${T.esc(p.contact.email)}</dd><dt>Phone</dt><dd>${T.esc(p.contact.phone || "—")}</dd>${p.contact.personal_email ? `<dt>Personal email</dt><dd>${T.esc(p.contact.personal_email)}</dd>` : ""}<dt>Address</dt><dd style="white-space:pre-wrap">${T.esc(p.contact.address || "—")}</dd></dl>`
-        : `<div class="muted small">${T.icon("lock")} Contact details are private. They're only visible to the person themselves and to admins and managers.</div>`}</div>`;
+        : `<div class="muted small">${T.icon("lock")} Contact details are private. They're only visible to the person themselves and to admins and managers.</div>`}</div>
+      ${T.adminActions && T.me.perms.includes("employees.manage") && p.id !== T.me.user.id ? `<div class="row mt" style="gap:10px"><button type="button" class="btn primary" data-pact="edit">${T.icon("edit")}Edit</button><button type="button" class="btn danger" data-pact="remove">${T.icon("trash")}Delete</button></div>` : ""}`;
     body.scrollTop = scroll;
     T.onLive = () => load(openPerson, true);
   }
@@ -85,7 +88,7 @@ T.personModal = async (startId) => {
 };
 document.addEventListener("click", (e) => {
   const p = e.target.closest("[data-person]");
-  if (p && !p.closest(".overlay")) T.personModal(Number(p.dataset.person));
+  if (p && !p.closest(".overlay") && !(p.tagName === "TR" && e.target.closest("[data-stop],select,button"))) T.personModal(Number(p.dataset.person)); // a row opens the profile, but not when its own select/buttons are used
 });
 
 /* ---- one Organization page: Directory | Organization chart | Teams ---- */
@@ -93,41 +96,61 @@ let orgTab = "directory";
 T.orgView = async (el) => {
   const TABS = [["directory", "Directory", T.directoryView], ["chart", "Organization chart", T.orgChartView], ["teams", canManageTeams() ? "Team management" : "Teams", T.teamsView]];
   // the page body is never emptied while the next data loads, so a live update doesn't flash blank
-  if (!el.querySelector("#otabs")) el.innerHTML = `<div class="toolbar" style="margin-bottom:16px"><div class="tabs" id="otabs"></div></div><div id="obody"></div>`;
-  el.querySelector("#otabs").innerHTML = TABS.map(([k, l]) => `<button data-t="${k}" class="${k === orgTab ? "on" : ""}">${l}</button>`).join("");
-  el.querySelectorAll("#otabs button").forEach((b) => (b.onclick = () => { orgTab = b.dataset.t; el.querySelector("#obody").innerHTML = ""; T.orgView(el); }));
-  await TABS.find(([k]) => k === orgTab)[2](el.querySelector("#obody"));
+  if (!el.querySelector("#otabs")) el.innerHTML = `<div class="toolbar" style="margin-bottom:16px"><nav class="otabs" id="otabs"></nav></div><div id="obody"></div>`;
+  el.querySelector("#otabs").innerHTML = TABS.map(([k, l]) => `<button type="button" data-t="${k}" class="${k === orgTab ? "on" : ""}" title="${l}" aria-label="${l}"${k === orgTab ? ' aria-current="page"' : ""}>${T.icon({ directory: "list", chart: "network", teams: "users" }[k])}</button>`).join("");
+  el.querySelectorAll("#otabs button").forEach((b) => (b.onclick = () => { orgTab = b.dataset.t; T.orgView(el); }));
+  // each tab draws into its own box, so a tab that is still loading can't overwrite the one picked after it
+  const body = el.querySelector("#obody");
+  let box = body.querySelector(`:scope > [data-tab="${orgTab}"]`);
+  if (!box) { box = document.createElement("div"); box.dataset.tab = orgTab; body.replaceChildren(box); }
+  await TABS.find(([k]) => k === orgTab)[2](box);
 };
 
-/* ---- employee directory ---- */
-const dirState = { q: "", dept: "" };
+/* ---- employee directory (also the employee-management table when the viewer can manage people) ---- */
+const dirState = { q: "", role: "" };
 T.directoryView = async (el) => {
-  const people = await T.api("/api/org/directory");
+  const admin = T.adminActions && T.me.perms.includes("employees.view"); // admin panel: same table, plus the management columns
+  const canEdit = !!admin && T.me.perms.includes("employees.manage"), canBoss = canManageTeams();
+  const [people, pending] = await Promise.all([T.api(`/api/org/directory${admin ? "?manage=1" : ""}`), canEdit ? T.adminActions.pending() : []]);
   people.forEach((p) => T.peopleCache.set(p.id, p));
-  const depts = [...new Set(people.map((p) => p.department).filter(Boolean))].sort();
   const filtered = () => {
     const q = dirState.q.trim().toLowerCase();
-    return people.filter((p) => (!dirState.dept || p.department === dirState.dept)
-      && (!q || [p.name, p.designation, p.department, p.teams.join(" "), p.projects.map((x) => x.name).join(" ")].join(" ").toLowerCase().includes(q)));
+    return people.filter((p) => (!dirState.role || roleLabel(p) === dirState.role)
+      && (!q || [p.name, p.designation, p.email, p.teams.join(" "), p.projects.map((x) => x.name).join(" ")].join(" ").toLowerCase().includes(q)));
   };
-  const cards = (list) => list.map((p) => `<div class="dcard" data-person="${p.id}" tabindex="0">
-      <div class="row" style="gap:12px">${T.avatar(p, "lg")}<div style="min-width:0"><div class="dn">${T.esc(p.name)}</div><div class="muted small">${T.esc(p.designation || "—")}</div><div style="margin-top:6px">${T.statusBadge(p.live_status)}</div></div></div>
-      <div class="drow"><span>Department</span><b>${T.esc(p.department || "—")}</b></div>
-      <div class="drow"><span>Team</span><b>${T.esc(p.teams.join(", ") || "—")}</b></div>
-      <div class="drow"><span>Role</span>${roleBadge(p)}</div>
-      <div class="pills" style="margin-top:8px">${p.projects.length ? projectChips(p.projects, 3) : '<span class="muted small">No projects</span>'}</div></div>`).join("") || `<div class="empty" style="grid-column:1/-1">Nobody matches your search</div>`;
+  const boss = (p) => canBoss
+    ? `<select class="input" data-boss="${p.id}" style="min-width:150px"><option value="">— Nobody —</option>${people.filter((x) => x.id !== p.id && x.active !== 0).map((x) => `<option value="${x.id}" ${x.id === p.reports_to?.id ? "selected" : ""}>${T.esc(x.name)}</option>`).join("")}</select>`
+    : (p.reports_to ? chip(p.reports_to, "") : '<span class="muted">—</span>');
+  const table = (list) => list.length ? `<div class="card"><div class="table-wrap"><table class="dtable"><thead><tr><th>Employee</th>${admin ? "<th>Email</th>" : ""}<th>Team</th><th>Reports to</th><th>Role</th><th>Status</th><th>Projects</th>${admin ? "<th>Account</th>" : ""}${canEdit ? "<th></th>" : ""}</tr></thead><tbody>
+    ${list.map((p) => `<tr class="frow" data-person="${p.id}" tabindex="0" title="Click to open profile"><td>${T.person(p)}</td>${admin ? `<td class="muted">${T.esc(p.email || "—")}</td>` : ""}<td>${T.esc(p.teams.join(", ") || "—")}</td>
+      <td data-stop>${boss(p)}</td><td>${roleBadge(p)}</td><td>${T.statusBadge(p.live_status)}</td><td><div class="pills">${p.projects.length ? projectChips(p.projects, 2) : '<span class="muted small">—</span>'}</div></td>
+      ${admin ? `<td>${T.badge(p.active ? "Active" : "Inactive")}</td>` : ""}${canEdit ? `<td data-stop><div class="actions"><button class="btn btn-ghost" data-e="${p.id}" title="Edit">${T.icon("edit")}</button><button class="btn btn-ghost del" data-d="${p.id}" title="Delete">${T.icon("trash")}</button></div></td>` : ""}</tr>`).join("")}</tbody></table></div></div>`
+    : `<div class="card empty">Nobody matches your search</div>`;
   const first = filtered();
-  el.innerHTML = `<div class="toolbar"><div class="search">${T.icon("search")}<input class="input" id="dq" placeholder="Search by name, designation, team or project" value="${T.esc(dirState.q)}"></div>
-    <select class="input" id="dd" style="width:auto"><option value="">All departments</option>${depts.map((d) => `<option ${d === dirState.dept ? "selected" : ""}>${T.esc(d)}</option>`).join("")}</select>
-    <span class="muted small" id="dc">${first.length} of ${people.length} people</span></div><div class="dir-grid" id="dg">${cards(first)}</div>`;
+  el.innerHTML = `${canEdit ? `<div id="pend">${T.adminActions.pendingCard(pending)}</div>` : ""}<div class="toolbar"><div class="search">${T.icon("search")}<input class="input" id="dq" placeholder="Search by name, designation, team or project" value="${T.esc(dirState.q)}"></div>
+    <select class="input" id="dr" style="width:auto"><option value="">All roles</option>${[["Engineer", "Engineers"], ["Team Lead", "Team Leads"]].map(([v, l]) => `<option value="${v}" ${v === dirState.role ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <span class="muted small" id="dc">${first.length} of ${people.length} people</span><div class="grow"></div>${canEdit ? `<button class="btn primary" id="add">${T.icon("plus")}Add employee</button>` : ""}</div><div id="dg">${table(first)}</div>`;
   const draw = () => {
     const list = filtered();
     el.querySelector("#dc").textContent = `${list.length} of ${people.length} people`;
-    el.querySelector("#dg").innerHTML = cards(list);
+    el.querySelector("#dg").innerHTML = table(list);
+    bindRows();
+  };
+  const bindRows = () => {
+    el.querySelectorAll("[data-boss]").forEach((s) => (s.onchange = async () => {
+      s.blur();
+      try { await T.api(`/api/org/reporting/${s.dataset.boss}`, { method: "PUT", body: { reports_to: s.value } }); T.toast("Reporting line updated"); } catch (e) { T.toast(e.message, "err"); }
+      T.reload();
+    }));
+    el.querySelectorAll("[data-e]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); T.adminActions.edit(b.dataset.e); }));
+    el.querySelectorAll("[data-d]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); T.adminActions.remove(b.dataset.d); }));
   };
   el.querySelector("#dq").oninput = (e) => { dirState.q = e.target.value; draw(); };
-  el.querySelector("#dd").onchange = (e) => { dirState.dept = e.target.value; e.target.blur(); draw(); };
-  el.querySelector("#dg").onkeydown = (e) => { const c = e.target.closest(".dcard"); if (c && e.key === "Enter") T.personModal(Number(c.dataset.person)); };
+  el.querySelector("#dr").onchange = (e) => { dirState.role = e.target.value; e.target.blur(); draw(); };
+  el.querySelector("#dg").onkeydown = (e) => { const c = e.target.closest("tr[data-person]"); if (c && e.key === "Enter" && e.target === c) T.personModal(Number(c.dataset.person)); };
+  el.querySelector("#add")?.addEventListener("click", () => T.adminActions.add());
+  if (canEdit) T.adminActions.bindPending(el, pending);
+  bindRows();
 };
 
 /* ---- organization chart ---- */
@@ -153,7 +176,7 @@ T.orgChartView = async (el) => {
     <button type="button" class="otoggle" data-tog="-1">${shut ? "+" + loose.length : "−"}</button>${shut ? "" : `<ul>${loose.map(node).join("")}</ul>`}</li>`;
   el.innerHTML = `<div class="card"><div class="card-h"><h3>Organization chart</h3><div class="row" style="gap:8px"><span class="muted small">${nodes.length} people · click anyone to see their profile</span>
     <button class="btn btn-sm" id="oexp">Expand all</button><button class="btn btn-sm" id="ocol">Collapse all</button></div></div>
-    <div class="ochart"><ul class="otree"><li><div class="onode company"><div class="on">${T.esc(company)}</div><div class="od">Whole company</div></div>
+    <div class="ochart"><ul class="otree"><li><div class="onode company"><div class="on">${T.esc(company)}</div><div class="od">Management System</div></div>
       <ul>${top.map(node).join("")}${loose.length ? groupNode : ""}</ul></li></ul></div></div>`;
   el.querySelectorAll("[data-tog]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const id = Number(b.dataset.tog); collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); T.orgChartView(el); }));
   el.querySelector("#oexp").onclick = () => { collapsed.clear(); T.orgChartView(el); };
@@ -184,8 +207,7 @@ T.teamsView = async (el) => {
         ${manage && d.id ? `<button class="btn btn-icon" data-dept-edit="${d.id}" title="Edit department">${T.icon("edit")}</button><button class="btn btn-icon del" data-dept-del="${d.id}" title="Delete department">${T.icon("trash")}</button>` : ""}</div></div>
         <div class="tgrid">${teams.map(teamCard).join("") || '<div class="muted">No teams in this department yet</div>'}</div></div>`;
     }).join("") || `<div class="card empty">No teams yet${manage ? " — create a department, then add teams to it." : "."}</div>`}
-    ${manage ? `<div class="card"><div class="card-h"><h3>Reporting lines</h3><span class="muted small">Who reports to whom — this drives the organization chart</span></div><div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Reports to</th></tr></thead><tbody>
-      ${people.map((p) => `<tr><td>${chip(p)}</td><td>${roleBadge(p)}</td><td><select class="input" data-boss="${p.id}">${personOpts(p.reports_to, "— Nobody —", p.id)}</select></td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
+`;
 
   const q$ = el.querySelector("#tq");
   q$.oninput = (e) => { teamState.q = e.target.value; clearTimeout(q$.t); q$.t = setTimeout(() => { T.teamsView(el).then(() => { const n = el.querySelector("#tq"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 250); };
@@ -221,7 +243,4 @@ T.teamsView = async (el) => {
   el.querySelectorAll("[data-lead]").forEach((s) => (s.onchange = () => { s.blur(); act(() => T.api(`/api/org/teams/${s.dataset.lead}`, { method: "PUT", body: { lead_id: s.value } }), "Team lead updated"); }));
   el.querySelectorAll("[data-add]").forEach((s) => (s.onchange = () => { if (!s.value) return; s.blur(); act(() => T.api(`/api/org/teams/${s.dataset.add}/members`, { method: "POST", body: { user_id: s.value } }), "Member added"); }));
   el.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const [t, u] = b.dataset.rm.split(":"); act(() => T.api(`/api/org/teams/${t}/members/${u}`, { method: "DELETE" }), "Member removed"); }));
-  el.querySelectorAll("[data-boss]").forEach((s) => {
-    s.onchange = () => { s.blur(); act(() => T.api(`/api/org/reporting/${s.dataset.boss}`, { method: "PUT", body: { reports_to: s.value } }), "Reporting line updated"); };
-  });
 };

@@ -239,3 +239,75 @@ CREATE TABLE IF NOT EXISTS team_members(
   user_id INTEGER NOT NULL,
   PRIMARY KEY(team_id, user_id)
 );
+
+-- Attendance sessions: one row per sign-in -> sign-out, so hours keep adding up when someone
+-- signs out and back in during the day. attendance.check_in / check_out stay the first login and last logout.
+CREATE TABLE IF NOT EXISTS attendance_sessions(
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT
+);
+CREATE INDEX IF NOT EXISTS attendance_sessions_user_date ON attendance_sessions(user_id, date);
+
+-- The role shown to people (Engineer / Team Lead). users.role still decides which panel opens.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS job_role TEXT DEFAULT '';
+
+-- Group chat: one room per team (team_id) plus groups made by team leads and admins.
+CREATE TABLE IF NOT EXISTS chat_groups(
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  team_id INTEGER UNIQUE,
+  created_by INTEGER,
+  invite_token TEXT UNIQUE,
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS chat_members(
+  group_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  removed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS chat_messages(
+  id SERIAL PRIMARY KEY,
+  group_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_messages_group ON chat_messages(group_id, id);
+
+-- Only the server (direct database connection) may touch these tables; the public API key must not.
+ALTER TABLE chat_groups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE departments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE teams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE attendance_sessions ENABLE ROW LEVEL SECURITY;
+
+-- Chat page: direct messages, shared files, unread counts, invitations and join requests.
+ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'group';
+ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS dm_key TEXT UNIQUE;
+ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS last_read INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS file_key TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS file_name TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS file_size BIGINT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS file_mime TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS deleted INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS chat_invites(
+  group_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  invited_by INTEGER,
+  ts TEXT NOT NULL,
+  PRIMARY KEY(group_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS chat_requests(
+  group_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  PRIMARY KEY(group_id, user_id)
+);
+ALTER TABLE chat_invites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_requests ENABLE ROW LEVEL SECURITY;

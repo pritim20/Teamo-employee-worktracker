@@ -28,12 +28,15 @@ const need = (perm) => async (req, res, next) => {
   next();
 };
 
-module.exports = function mount(app) {
+module.exports = mount;
+module.exports.need = need;
+
+function mount(app) {
   // ---- shared loaders -------------------------------------------------------------------------
-  async function loadAll() {
+  async function loadAll(includeInactive = false) {
     const [users, teams, members, tasks, inMeet] = await Promise.all([
-      rows("SELECT id,name,email,personal_email,phone,address,gender,role,department,designation,status,color,photo,reports_to,joined FROM users WHERE approval='approved' AND active=1 ORDER BY name"),
-      rows("SELECT t.*, d.name department FROM teams t LEFT JOIN departments d ON d.id=t.department_id ORDER BY t.name"),
+      rows(`SELECT id,name,email,personal_email,phone,address,gender,role,job_role,designation,status,color,photo,reports_to,joined,active FROM users WHERE approval='approved'${includeInactive ? "" : " AND active=1"} ORDER BY name`),
+      rows("SELECT * FROM teams ORDER BY name"),
       rows("SELECT * FROM team_members"),
       rows("SELECT assigned_to uid, project, status, COUNT(*) n FROM tasks WHERE assigned_to IS NOT NULL GROUP BY assigned_to, project, status"),
       inMeetingIds(),
@@ -59,34 +62,40 @@ module.exports = function mount(app) {
 
   const canSeeContact = (req, perms, target) =>
     req.user.id === target.id || (["admin", "manager"].includes(req.user.role) && perms.includes("employees.view") && !(req.user.role === "manager" && target.role === "admin"));
-  const brief = (u) => u && ({ id: u.id, name: u.name, role: u.role, designation: u.designation, department: u.department, color: u.color, photo: u.photo, live_status: u.live_status, is_lead: u.is_lead });
+  const brief = (u) => u && ({ id: u.id, name: u.name, role: u.role, job_role: u.job_role, designation: u.designation, color: u.color, photo: u.photo, live_status: u.live_status, is_lead: u.is_lead });
   const professional = (u, byId) => ({
     ...brief(u), teams: u.teams.map((t) => t.name), projects: u.projects,
     reports_to: u.reports_to && byId.has(u.reports_to) ? brief(byId.get(u.reports_to)) : null,
   });
 
   // ---- directory ------------------------------------------------------------------------------
+  // ?manage=1 (staff with employees.view): also inactive accounts, plus company email, joined date and account state
   app.get("/api/org/directory", need("directory.view"), async (req, res) => {
-    const { users, byId } = await loadAll();
-    res.json(users.map((u) => professional(u, byId)));
+    const manage = !!req.query.manage && req.perms.includes("employees.view");
+    const { users, byId } = await loadAll(manage);
+    res.json(users.map((u) => {
+      const o = professional(u, byId);
+      if (manage) { o.active = u.active; o.joined = u.joined; if (canSeeContact(req, req.perms, u)) o.email = u.email; }
+      return o;
+    }));
   });
 
   // Everything on one person's profile in a single database round trip (JSON built in SQL).
-  const BRIEF = "id,name,role,designation,department,color,photo,status";
+  const BRIEF = "id,name,role,job_role,designation,color,photo,status";
   app.get("/api/org/people/:id", need("directory.view"), async (req, res) => {
     const uid = Number(req.params.id);
     if (!Number.isInteger(uid)) return res.status(404).json({ error: "Person not found" });
     const t = nowTime();
     const { rows: [r] } = await pool.query(`SELECT json_build_object(
       'person', (SELECT row_to_json(x) FROM (SELECT ${BRIEF},reports_to,joined,email,personal_email,phone,address,gender FROM users WHERE id=$1 AND approval='approved' AND active=1) x),
-      'boss', (SELECT row_to_json(x) FROM (SELECT b.id,b.name,b.role,b.designation,b.department,b.color,b.photo,b.status FROM users u JOIN users b ON b.id=u.reports_to WHERE u.id=$1 AND b.active=1) x),
-      'reports', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT r.id,r.name,r.role,r.designation,r.department,r.color,r.photo,r.status,
+      'boss', (SELECT row_to_json(x) FROM (SELECT b.id,b.name,b.role,b.job_role,b.designation,b.color,b.photo,b.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=b.id) is_lead FROM users u JOIN users b ON b.id=u.reports_to WHERE u.id=$1 AND b.active=1) x),
+      'reports', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT r.id,r.name,r.role,r.job_role,r.designation,r.color,r.photo,r.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=r.id) is_lead,
           (SELECT COALESCE(json_agg(DISTINCT k.project),'[]'::json) FROM tasks k WHERE k.assigned_to=r.id AND k.status<>'Approved' AND k.project<>'') projects
           FROM users r WHERE r.reports_to=$1 AND r.approval='approved' AND r.active=1 ORDER BY r.name) x),
-      'teams', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT tm.id,tm.name,tm.lead_id,d.name department,
+      'teams', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT tm.id,tm.name,tm.lead_id,
           (SELECT COUNT(*)::int FROM team_members m2 WHERE m2.team_id=tm.id) size,
-          l.name lead_name,l.designation lead_designation,l.color lead_color,l.photo lead_photo,l.role lead_role
-          FROM teams tm LEFT JOIN departments d ON d.id=tm.department_id LEFT JOIN users l ON l.id=tm.lead_id
+          l.name lead_name,l.job_role lead_job,l.designation lead_designation,l.color lead_color,l.photo lead_photo,l.role lead_role
+          FROM teams tm LEFT JOIN users l ON l.id=tm.lead_id
           WHERE tm.id IN (SELECT team_id FROM team_members WHERE user_id=$1) OR tm.lead_id=$1 ORDER BY tm.name) x),
       'tasks', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT project,status,COUNT(*)::int n FROM tasks WHERE assigned_to=$1 GROUP BY project,status) x),
       'att', (SELECT row_to_json(x) FROM (SELECT check_in,check_out,status FROM attendance WHERE user_id=$1 AND date=$2) x),
@@ -95,7 +104,7 @@ module.exports = function mount(app) {
     const j = r.j, u = j.person;
     if (!u) return res.status(404).json({ error: "Person not found" });
     const led = j.teams.filter((x) => x.lead_id === uid);
-    const lead = (x) => (x.lead_id ? { id: x.lead_id, name: x.lead_name, role: x.lead_role, designation: x.lead_designation, color: x.lead_color, photo: x.lead_photo || "", is_lead: true } : null);
+    const lead = (x) => (x.lead_id ? { id: x.lead_id, name: x.lead_name, role: x.lead_role, job_role: x.lead_job, designation: x.lead_designation, color: x.lead_color, photo: x.lead_photo || "", is_lead: true } : null);
     const projects = new Map();
     for (const k of j.tasks) {
       if (!k.project) continue;
@@ -107,12 +116,12 @@ module.exports = function mount(app) {
     for (const k of j.tasks) tc[k.status] = (tc[k.status] || 0) + k.n;
     const live = j.in_meeting || u.status === "In Meeting" ? "In Meeting" : u.status;
     const out = {
-      id: u.id, name: u.name, role: u.role, designation: u.designation, department: u.department, color: u.color, photo: u.photo || "",
+      id: u.id, name: u.name, role: u.role, job_role: u.job_role, designation: u.designation, color: u.color, photo: u.photo || "",
       live_status: live, is_lead: led.length > 0, joined: u.joined,
       reports_to: j.boss ? { ...j.boss, photo: j.boss.photo || "", live_status: j.boss.status } : null,
       projects: [...projects.values()].sort((a, b) => b.open - a.open || a.name.localeCompare(b.name)),
       reports: j.reports.map((x) => ({ ...x, photo: x.photo || "", live_status: x.status, projects: x.projects })),
-      teams: j.teams.map((x) => ({ id: x.id, name: x.name, department: x.department || "", lead: lead(x), size: x.size, you_lead: x.lead_id === uid })),
+      teams: j.teams.map((x) => ({ id: x.id, name: x.name, lead: lead(x), size: x.size, you_lead: x.lead_id === uid })),
       led_teams: led.map((x) => ({ id: x.id, name: x.name, size: x.size })),
       work: { status: live, login_time: j.att ? j.att.check_in : null, logout_time: j.att ? j.att.check_out : null, today: j.att ? j.att.status : "Not marked", tasks: tc },
     };
@@ -136,7 +145,7 @@ module.exports = function mount(app) {
     });
     const groups = depts.map((d) => ({ id: d.id, name: d.name, head: brief(byId.get(d.head_id)) || null, teams: teams.filter((t) => t.department_id === d.id).map(card) }));
     const loose = teams.filter((t) => !depts.some((d) => d.id === t.department_id));
-    if (loose.length) groups.push({ id: null, name: "No department", head: null, teams: loose.map(card) });
+    if (loose.length) groups.push({ id: null, name: depts.length ? "Other teams" : "Teams", head: null, teams: loose.map(card) });
     res.json({ departments: groups, people: req.perms.includes("teams.manage") ? users.map((u) => ({ ...brief(u), reports_to: u.reports_to && byId.has(u.reports_to) ? u.reports_to : null })) : [] });
   });
 
@@ -155,6 +164,9 @@ module.exports = function mount(app) {
     return false;
   }
 
+  // keeps the team's chat room in step when someone joins or leaves the team (the room itself is made in chat.js)
+  const joinTeamChat = (teamId, uid) => pool.query("INSERT INTO chat_members(group_id,user_id) SELECT id,$2 FROM chat_groups WHERE team_id=$1 ON CONFLICT (group_id,user_id) DO UPDATE SET removed=0", [teamId, uid]);
+
   // points the team at a new lead and keeps the reporting lines in step
   async function setLead(team, newLead) {
     const old = team.lead_id || null;
@@ -163,6 +175,7 @@ module.exports = function mount(app) {
     const memberIds = (await rows("SELECT user_id FROM team_members WHERE team_id=?", [team.id])).map((m) => m.user_id);
     if (newLead) {
       await execute("INSERT INTO team_members(team_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING", [team.id, newLead]);
+      await joinTeamChat(team.id, newLead);
       for (const uid of memberIds) if (uid !== newLead && !(await wouldLoop(uid, newLead))) await execute("UPDATE users SET reports_to=? WHERE id=?", [newLead, uid]);
       const boss = await row("SELECT reports_to FROM users WHERE id=?", [newLead]);
       if (!boss.reports_to || boss.reports_to === old || memberIds.includes(boss.reports_to)) {
@@ -193,7 +206,6 @@ module.exports = function mount(app) {
     if (await row("SELECT id FROM departments WHERE lower(name)=lower(?) AND id!=?", [name, d.id])) return res.status(400).json({ error: "That department already exists" });
     if (head && !(await personOk(head))) return res.status(400).json({ error: "Pick a valid department head" });
     await execute("UPDATE departments SET name=?, head_id=? WHERE id=?", [name, head, d.id]);
-    if (name !== d.name) await execute("UPDATE users SET department=? WHERE department=?", [name, d.name]);
     await audit(req, "DEPARTMENT_UPDATE", `Updated department ${d.name}`);
     res.json({ ok: true });
   });
@@ -238,19 +250,20 @@ module.exports = function mount(app) {
     if (!t) return res.status(404).json({ error: "Team not found" });
     await setLead(t, null);
     await execute("DELETE FROM team_members WHERE team_id=?", [t.id]);
+    await pool.query("UPDATE chat_groups SET team_id=NULL, name=$2 WHERE team_id=$1", [t.id, t.name]); // the conversation is kept as an ordinary group
     await execute("DELETE FROM teams WHERE id=?", [t.id]);
     await audit(req, "TEAM_DELETE", `Deleted team ${t.name}`);
     res.json({ ok: true });
   });
 
   app.post("/api/org/teams/:id/members", manage, async (req, res) => {
-    const t = await row("SELECT t.*, d.name dname FROM teams t LEFT JOIN departments d ON d.id=t.department_id WHERE t.id=?", [req.params.id]);
+    const t = await row("SELECT * FROM teams WHERE id=?", [req.params.id]);
     if (!t) return res.status(404).json({ error: "Team not found" });
     const uid = id(req.body.user_id), u = uid && await row("SELECT * FROM users WHERE id=? AND approval='approved' AND active=1", [uid]);
     if (!u) return res.status(400).json({ error: "Pick a valid person" });
     await execute("INSERT INTO team_members(team_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING", [t.id, u.id]);
+    await joinTeamChat(t.id, u.id);
     if (t.lead_id && t.lead_id !== u.id && !(await wouldLoop(u.id, t.lead_id))) await execute("UPDATE users SET reports_to=? WHERE id=?", [t.lead_id, u.id]);
-    if (t.dname && !u.department) await execute("UPDATE users SET department=? WHERE id=?", [t.dname, u.id]);
     await audit(req, "TEAM_MEMBER_ADD", `Added ${u.name} to team ${t.name}`);
     res.json({ ok: true });
   });
@@ -261,6 +274,7 @@ module.exports = function mount(app) {
     const u = await row("SELECT id,name,reports_to FROM users WHERE id=?", [uid]);
     if (t.lead_id === uid) await setLead(t, null);
     await execute("DELETE FROM team_members WHERE team_id=? AND user_id=?", [t.id, uid]);
+    await pool.query("DELETE FROM chat_members WHERE user_id=$2 AND removed=0 AND group_id IN (SELECT id FROM chat_groups WHERE team_id=$1)", [t.id, uid]);
     if (u && t.lead_id && u.reports_to === t.lead_id) await execute("UPDATE users SET reports_to=NULL WHERE id=?", [uid]);
     await audit(req, "TEAM_MEMBER_REMOVE", `Removed ${u ? u.name : uid} from team ${t.name}`);
     res.json({ ok: true });

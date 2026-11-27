@@ -55,6 +55,8 @@ const P = {
   alert: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 8v4M12 16h.01",
   briefcase: "M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zM16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16",
   lock: "M19 11H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2zM7 11V7a5 5 0 0 1 10 0v4",
+  dots: "M12 5v.01M12 12v.01M12 19v.01",
+  clip: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
   mail: "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2zM22 6l-10 7L2 6",
   zap: "M13 2L3 14h9l-1 8 10-12h-9l1-8z",
 };
@@ -197,7 +199,7 @@ T.discuss = (id) => new Promise((resolve) => {
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40 || force;
     box.innerHTML = d.comments.map((m) => { const mine = m.user_id === d.me;
       return `<div style="display:flex;flex-direction:column;align-items:${mine ? "flex-end" : "flex-start"};margin-bottom:10px">
-        <div class="small muted" style="margin-bottom:2px"><b>${mine ? "You" : T.esc(m.author)}</b> ${m.role === "employee" ? "" : `<span class="badge b-violet">${T.esc(m.role)}</span>`} · ${T.esc(m.ts.slice(5, 16))}</div>
+        <div class="small muted" style="margin-bottom:2px"><b>${mine ? "You" : T.esc(m.author)}</b> · ${T.esc(m.ts.slice(5, 16))}</div>
         <div style="max-width:85%;padding:9px 13px;border-radius:14px;white-space:pre-wrap;word-break:break-word;background:${mine ? "var(--brand)" : "var(--surface-2)"};color:${mine ? "#fff" : "inherit"};border:1px solid var(--border)">${T.esc(m.text)}</div></div>`; }).join("")
       || '<div class="muted small" style="text-align:center;padding:30px 0">No messages yet. Ask a question or discuss the requirements.</div>';
     if (atEnd) box.scrollTop = box.scrollHeight;
@@ -230,7 +232,7 @@ T.history = async (id) => {
   await T.modal({ title: `History · ${d.task.title}`, submit: "", wide: true,
     body: d.events.length ? `<div style="position:relative;padding-left:6px">${d.events.map((e) => { const [ic, col] = ICON[e.kind] || ["clock", "#64748b"];
       return `<div style="display:flex;gap:12px;padding:0 0 18px;position:relative"><div style="flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:${col};color:#fff"><span style="width:16px;height:16px;display:block">${T.icon(ic)}</span></div>
-        <div style="flex:1;min-width:0"><div><b>${T.esc(e.actor)}</b> ${e.role && e.role !== "employee" ? `<span class="badge b-violet">${T.esc(e.role)}</span> ` : ""}${T.esc(e.text)}</div>
+        <div style="flex:1;min-width:0"><div><b>${T.esc(e.actor)}</b> ${T.esc(e.text)}</div>
         ${e.detail ? `<div class="small" style="margin-top:4px;padding:7px 10px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);white-space:pre-wrap;word-break:break-word">${T.esc(e.detail)}</div>` : ""}
         <div class="small muted" style="margin-top:3px">${T.esc((e.ts || "").slice(0, 16))}</div></div></div>`; }).join("")}</div>` : '<div class="empty">No activity yet</div>' });
 };
@@ -273,6 +275,8 @@ document.addEventListener("click", async (e) => {
   try { await T.api(`/api/task-attachments/${b.dataset.rmatt}`, { method: "DELETE" }); b.closest("span.row").remove(); T.toast("Attachment removed"); } catch (er) { T.toast(er.message, "err"); }
 });
 /* ---------------- Project files (same page in both panels) ---------------- */
+// the role people see: team leads (chosen on the account, or leading a team) and engineers; panel access is separate
+T.jobRole = (p) => (p.job_role === "Team Lead" || p.is_lead ? "Team Lead" : "Engineer");
 T.fmtSize = (n) => { n = Number(n) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return `${i ? n.toFixed(n >= 100 ? 0 : 1) : n} ${u[i]}`; };
 // Bytes go browser -> Supabase Storage with a one-time signed URL (the function only signs + records),
 // so file size isn't limited by Netlify. XHR rather than fetch so the progress bar is real.
@@ -293,8 +297,9 @@ T.putFile = (url, file, onProgress) => new Promise((resolve, reject) => {
 });
 const FILE_KIND = { img: /^image\/|\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i, vid: /^video\/|\.(mp4|webm|mov|m4v|ogv)$/i, aud: /^audio\/|\.(mp3|wav|ogg|m4a|aac)$/i, pdf: /pdf$|\.pdf$/i, txt: /^text\/|json$|\.(txt|md|csv|json|log|xml|ya?ml|js|css|py)$/i };
 T.fileKind = (f) => Object.keys(FILE_KIND).find((k) => FILE_KIND[k].test(f.mime || "") || FILE_KIND[k].test(f.name)) || "";
-T.downloadProjectFile = async (id) => {
-  const { url } = await T.api(`/api/project-files/${id}/download`);
+const fileApi = (f) => f.api || `/api/project-files/${f.id}/download`;
+T.downloadProjectFile = async (f) => {
+  const { url } = await T.api(typeof f === "object" ? fileApi(f) : `/api/project-files/${f}/download`);
   const a = document.createElement("a"); a.href = url; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove();
 };
 // opens the file for viewing in a popup (image, video, audio, PDF, text); other types get a Download prompt
@@ -306,12 +311,12 @@ T.openProjectFile = async (f) => {
     <div class="modal-f"><span class="muted small" style="margin-right:auto">${T.fmtSize(f.size)} · ${T.esc(f.uploader)}</span><button type="button" class="btn primary" data-dl>${T.icon("download")}Download</button></div></div>`;
   const close = () => ov.remove();
   ov.addEventListener("click", (e) => { if (e.target === ov || e.target.closest("[data-x]")) close(); });
-  ov.querySelector("[data-dl]").onclick = () => T.downloadProjectFile(f.id).catch((e) => T.toast(e.message, "err"));
+  ov.querySelector("[data-dl]").onclick = () => T.downloadProjectFile(f).catch((e) => T.toast(e.message, "err"));
   document.body.appendChild(ov);
   const box = ov.querySelector(".fview");
   if (!kind) { box.innerHTML = `<div class="empty">This file type can't be previewed here.<br>Use Download to open it on your computer.</div>`; return; }
   try {
-    const { url } = await T.api(`/api/project-files/${f.id}/download?view=1`), u = T.esc(url);
+    const { url } = await T.api(`${fileApi(f)}?view=1`), u = T.esc(url);
     if (kind === "txt") { // shown as text inside the page, so nothing in the file can run
       if (f.size > 2 * 1024 * 1024) { box.innerHTML = `<div class="empty">This text file is too large to preview. Use Download.</div>`; return; }
       box.innerHTML = `<pre class="ftext"></pre>`;
@@ -327,7 +332,7 @@ T.openProjectFile = async (f) => {
 T.projectView = async (el, me) => {
   const fileIcon = (f) => /^image\//.test(f.mime) ? "file" : /^video\//.test(f.mime) ? "video" : "file";
   let list = await T.api("/api/project-files"), q = "";
-  el.innerHTML = `<div class="card"><div class="card-h"><h3>Project files</h3><span class="hint">Share any file with the whole team, any size your storage plan allows</span></div>
+  el.innerHTML = `<div class="card"><div class="card-h"><h3>Project data</h3><span class="hint">Share any file with the whole team, any size your storage plan allows</span></div>
     <label class="dropzone" id="pdrop">${T.icon("upload")}<b>Drop files here or click to choose</b><span class="muted small">Images, videos, documents, archives — anything</span>
       <input type="file" id="pfile" multiple hidden></label><div id="pup"></div></div>
     <div class="card" style="margin-top:20px"><div class="card-h"><h3>All files</h3>
@@ -474,7 +479,7 @@ T.shell = ({ me, nav, views, tagline }) => {
       <div class="nav-label">Menu</div>
       <nav class="nav">${items.map((n) => `<a data-view="${n.id}" title="${T.esc(n.label)}">${T.icon(n.icon)}<span>${n.label}</span></a>`).join("")}
         <a class="logout" id="logoutBtn" title="Logout">${T.icon("logout")}<span>Logout</span></a></nav>
-      <div class="side-card">${T.avatar(me.user)}<div><div class="who">${T.esc(me.user.name)}</div><div class="role">${T.esc(me.user.role)} · ${T.esc(me.user.department)}</div></div></div>
+      <div class="side-card">${T.avatar(me.user)}<div><div class="who">${T.esc(me.user.name)}</div><div class="role">${T.jobRole(me.user)}</div></div></div>
     </aside></div>
     <div class="scrim" id="scrim"></div>
     <main class="main">
@@ -538,6 +543,8 @@ T.shell = ({ me, nav, views, tagline }) => {
         .channel("pulse")
         .on("broadcast", { event: "changed" }, () => { clearTimeout(pulseDebounce); pulseDebounce = setTimeout(triggerLiveRefresh, 400); })
         .subscribe();
+      window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key)
+        .channel("chat").on("broadcast", { event: "changed" }, () => T.onChatPing?.()).subscribe();
     } catch (e) { /* live updates are a nice-to-have; views still work without them */ }
   })();
   // A broadcast that arrives while this tab is in the background is deliberately skipped
@@ -557,7 +564,8 @@ T.shell = ({ me, nav, views, tagline }) => {
     root.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === item.id));
     document.getElementById("pageTitle").textContent = item.title || item.label;
     document.getElementById("pageSub").textContent = item.sub || "";
-    const view = document.getElementById("view");
+    const view = document.createElement("div"); // a fresh box per page, so a page still loading can't overwrite the next one
+    document.getElementById("view").replaceChildren(view);
     view.innerHTML = `<div class="grid g-4">${'<div class="skeleton"></div>'.repeat(4)}</div>`;
     try {
       await views[item.id](view);
@@ -575,6 +583,7 @@ T.shell = ({ me, nav, views, tagline }) => {
   T.reload = route;
   window.addEventListener("hashchange", route);
   route();
+  T.startChatBadge?.();
 };
 
 T.boot = async (expected, start) => {
@@ -583,6 +592,7 @@ T.boot = async (expected, start) => {
     T.syncClock(me.server_time); T.timezone = me.timezone;
     if (expected === "employee" ? me.user.role !== "employee" : me.user.role === "employee") { location.href = T.loginUrl(expected === "employee" ? "employee" : "admin"); return; }
     T.me = me;
+    await T.joinPendingChat?.(); // before the first page is drawn, so a group link lands straight on the chat
     start(me);
   } catch (e) { location.href = T.loginUrl(expected === "employee" ? "employee" : "admin"); }
 };

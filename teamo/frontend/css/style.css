@@ -393,3 +393,88 @@ img.avatar{object-fit:cover;background:var(--surface-2)}
 .tmem{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .tmem .btn-icon{width:28px;height:28px;flex:none}
 .onode.company.group{background:var(--surface-2);color:var(--text);border:1px dashed var(--border)}.onode.company.group .od{color:var(--muted)}
+
+.timer{font-variant-numeric:tabular-nums;white-space:nowrap}
+.punch .ring .timer{font-size:17px}
+
+/* organization page sections: icon tiles, all in the app's own colour (the name shows on hover) */
+.otabs{display:flex;gap:14px;flex-wrap:wrap;padding:2px 0 4px}
+.otabs button{--a:var(--brand);--b:var(--brand-2);position:relative;width:54px;height:54px;display:grid;place-items:center;border:0;border-radius:18px;cursor:pointer;color:var(--a);
+  background:linear-gradient(145deg,color-mix(in srgb,var(--a) 17%,var(--surface)),color-mix(in srgb,var(--b) 8%,var(--surface)));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--a) 24%,transparent),0 4px 12px color-mix(in srgb,var(--a) 10%,transparent);
+  transition:transform .18s ease,box-shadow .18s ease,color .18s ease}
+.otabs button svg{width:24px;height:24px;stroke-width:2.1;transition:transform .18s ease}
+.otabs button:hover{transform:translateY(-3px);box-shadow:inset 0 0 0 1px var(--a),0 10px 20px color-mix(in srgb,var(--a) 26%,transparent)}
+.otabs button:hover svg{transform:scale(1.12)}
+.otabs button:focus-visible{outline:3px solid color-mix(in srgb,var(--a) 45%,transparent);outline-offset:3px}
+.otabs button.on{color:#fff;background:linear-gradient(145deg,var(--a),var(--b));box-shadow:0 10px 22px color-mix(in srgb,var(--a) 42%,transparent)}
+.otabs button.on::after{content:"";position:absolute;bottom:-9px;left:50%;width:18px;height:4px;margin-left:-9px;border-radius:99px;background:linear-gradient(90deg,var(--a),var(--b))}
+@media (prefers-reduced-motion:reduce){.otabs button,.otabs button svg{transition:none}}
+
+/* chat page */
+.chat{display:grid;grid-template-columns:310px 1fr;padding:0;overflow:hidden;height:calc(100vh - 124px);min-height:480px}
+.chat-side{border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.chat-tabs{padding:14px 14px 12px;gap:10px;justify-content:space-between;flex-wrap:nowrap}
+.chat-side-h{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 14px 10px;min-height:46px}
+.chat-side-h h3{font-size:15px}
+.chat-search{padding:0 14px 10px;border-bottom:1px solid var(--border)}.chat-search .input{width:100%}
+.chat-list{flex:1;overflow:auto;padding:8px}
+.chat-item,.chat-card{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:10px;border-radius:12px}
+.chat-item{cursor:pointer}.chat-item:hover{background:var(--surface-2)}.chat-item.on{background:var(--brand-soft)}
+.chat-card{align-items:flex-start}
+.chat-ico{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--brand-soft);color:var(--brand)}.chat-ico svg{width:16px;height:16px}
+.chat-text{flex:1;min-width:0;display:block}.chat-line{display:flex;align-items:center;gap:6px}
+.chat-line b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-text small{display:block;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-card .chat-text small{white-space:normal}
+.chat-btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.chat-group-h{padding:14px 10px 4px;font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.nbadge{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:99px;background:var(--red);color:#fff;font:800 10.5px/1 inherit;font-style:normal;flex:none}
+.otabs .nbadge{position:absolute;top:-6px;right:-6px;box-shadow:0 0 0 2px var(--surface)}
+.nav a{position:relative}.nav a .nbadge{margin-left:auto}
+.sidebar.collapsed .nav a .nbadge{position:absolute;top:2px;right:4px;margin:0}
+.chat-main{display:flex;flex-direction:column;min-height:0;min-width:0}
+.chat-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--border);min-height:66px}
+.chat-head[hidden]{display:none}
+.chat-msgs{flex:1;overflow:auto;padding:16px}
+.chat-empty{text-align:center;padding:60px 10px}.chat-empty svg{width:42px;height:42px;opacity:.35;margin-bottom:8px}
+.msg-day{text-align:center;margin:6px 0 14px}.msg-day span{font-size:11.5px;font-weight:700;color:var(--muted);background:var(--surface-2);padding:3px 12px;border-radius:99px}
+.msg{display:flex;flex-direction:column;align-items:flex-start;margin-bottom:10px}
+.msg>small{color:var(--muted);margin-bottom:2px;display:flex;align-items:center;gap:4px}
+.msg>div{max-width:80%;padding:9px 13px;border-radius:14px;word-break:break-word;background:var(--surface-2);border:1px solid var(--border)}
+.msg p{margin:0;white-space:pre-wrap}
+.msg.mine{align-items:flex-end}.msg.mine>div{background:var(--brand);color:#fff}
+.msg.gone>div{background:none;color:var(--muted);font-style:italic}
+.msg-del{border:0;background:none;color:var(--muted);cursor:pointer;padding:0;opacity:0}.msg-del svg{width:13px;height:13px}
+.msg:hover .msg-del,.msg-del:focus-visible{opacity:1}.msg-del:hover{color:var(--red)}
+@media (hover:none){.msg-del{opacity:.6}}
+.msg-file{display:flex;align-items:center;gap:9px;border:0;background:rgba(127,127,160,.16);color:inherit;font:inherit;padding:8px 11px;border-radius:10px;cursor:pointer;text-align:left;max-width:100%}
+.msg-file svg{width:18px;height:18px;flex:none}.msg-file span{min-width:0;word-break:break-all;font-weight:700}.msg-file em{display:block;font-style:normal;font-weight:500;font-size:11.5px;opacity:.75}
+.msg-file+p{margin-top:7px}
+.chat-up{padding:6px 16px}
+.chat-form{display:flex;align-items:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--border)}
+.chat-form[hidden]{display:none}.chat-form textarea{flex:1;resize:none;min-height:0;max-height:130px}
+.chat-picks{max-height:340px;overflow:auto}
+.chat-pick{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)}
+.chat-pick span:not(.avatar){flex:1;min-width:0}.chat-pick span small{display:block}
+.chat-pick input{width:18px;height:18px}
+.chat-add{display:grid;gap:8px;margin-bottom:12px}
+@media (max-width:760px){.chat{grid-template-columns:1fr;height:auto}.chat-side{border-right:0;border-bottom:1px solid var(--border)}.chat-tabs{justify-content:flex-start}.chat-list{max-height:260px}.chat-msgs{height:360px;flex:none}}
+.chat-form .btn-icon{width:42px;height:42px;flex:none}
+/* the typing bar is one tidy line with its buttons, and the chat areas scroll without showing a scroll bar */
+.chat-form textarea.input{box-sizing:border-box;height:44px;min-width:0;padding-top:11px;padding-bottom:11px;line-height:20px;transition:border-color .15s,box-shadow .15s}
+.chat-form .btn-icon,.chat-form .btn{height:44px;flex:none}.chat-form .btn-icon{width:44px}
+.chat-msgs,.chat-list,.chat-form textarea{scrollbar-width:none}
+.chat-msgs::-webkit-scrollbar,.chat-list::-webkit-scrollbar,.chat-form textarea::-webkit-scrollbar{display:none}
+.chat{min-height:360px}
+/* the chat box fills the screen exactly (top bar 89px + 6px above + 16px below), so the page itself never scrolls */
+@media (min-width:761px){.content:has(.chat){padding-bottom:16px}.chat{height:calc(100vh - 112px);height:calc(100dvh - 112px)}}
+/* three-dot menu at the top right of an open chat */
+.chat-menu{position:relative;flex:none}
+.chat-menu .btn-icon svg{width:20px;height:20px;stroke-width:3}
+.chat-drop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:170px;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 14px 34px rgba(15,15,40,.18)}
+.chat-drop[hidden]{display:none}
+.chat-drop button{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;color:inherit;font:inherit;font-weight:700;font-size:13px;padding:9px 10px;border-radius:8px;cursor:pointer;text-align:left}
+.chat-drop button:hover,.chat-drop button:focus-visible{background:var(--brand-soft);color:var(--brand)}
+.chat-drop svg{width:16px;height:16px}
+.chat-head .grow{flex:1}.chat-menu{margin-left:auto}

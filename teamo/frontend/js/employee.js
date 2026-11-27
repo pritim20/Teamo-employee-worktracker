@@ -4,24 +4,40 @@ const V = {};
 
 // `now` is the company-time clock sent by the server, so hours stay right even if this device's clock/timezone differs.
 const toMin = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
-const elapsed = (a, now) => {
-  if (!a || !a.check_in) return { h: 0, label: "0h 0m" };
-  const d = T.now(), end = a.check_out ? toMin(a.check_out) : now ? toMin(now) : d.getHours() * 60 + d.getMinutes();
-  const mins = Math.max(0, end - toMin(a.check_in));
-  return { h: mins / 60, label: `${Math.floor(mins / 60)}h ${mins % 60}m` };
+// Hours are added up by the server from every sign-in/sign-out of the day (minus breaks), so signing out
+// and back in carries on from where you were. The daily target is a plain number of hours, not a clock time.
+const fmtMin = (m) => `${Math.floor(m / 60)}h ${m % 60}m`;
+const dayProgress = (a, shift) => {
+  const worked = a?.worked_minutes || 0, target = Math.round(shift * 60), left = Math.max(0, target - worked);
+  return { worked, target, left, pct: Math.min(100, Math.round((worked / target) * 100)) };
 };
 
-const punchCard = (a, workStart, workEnd, now) => {
-  const e = elapsed(a, now);
-  const [sh, sm] = workStart.split(":").map(Number), [eh, em] = workEnd.split(":").map(Number);
-  const shift = ((eh * 60 + em) - (sh * 60 + sm)) / 60 || 9;
-  const pct = Math.min(100, Math.round((e.h / shift) * 100));
+// Running hh:mm:ss timers. The server says how many seconds were worked when it was asked (`at`); while a session is
+// open (and no break is on) the screen counts on from there every second.
+const fmtClock = (s) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
+const timerText = (base, at, run, target) => {
+  const worked = base + (run ? Math.max(0, Math.floor((Date.now() - at) / 1000)) : 0);
+  if (!target) return fmtClock(worked);
+  return worked < target ? fmtClock(target - worked) : "Done ✅";
+};
+// kind "worked" counts up; kind "left" counts down to the daily target
+const timer = (a, shift, at, kind) => {
+  const base = a?.worked_seconds || 0, run = a?.check_in && !a.check_out && !a.on_break ? 1 : 0, target = kind === "left" ? Math.round(shift * 3600) : 0;
+  return `<span class="timer" data-timer data-base="${base}" data-at="${at}" data-run="${run}" data-target="${target}">${timerText(base, at, run, target)}</span>`;
+};
+setInterval(() => document.querySelectorAll('[data-timer][data-run="1"]').forEach((el) => {
+  const { base, at, run, target } = el.dataset, text = timerText(+base, +at, +run, +target);
+  if (el.textContent !== text) el.textContent = text;
+}), 250);
+
+const punchCard = (a, shift, at) => {
+  const p = dayProgress(a, shift);
   const state = !a || !a.check_in ? (a && ["Absent", "Leave"].includes(a.status) ? a.status : "Not marked") : a.check_out ? "Logged out" : "Working";
-  return `<div class="punch"><div class="ring" style="--p:${pct}"><div><b>${e.label}</b><small>of ${shift}h shift</small></div></div>
+  return `<div class="punch"><div class="ring" style="--p:${p.pct}"><div><b>${timer(a, shift, at, "worked")}</b><small>of ${shift}h</small></div></div>
     <div style="flex:1;min-width:200px"><div class="row" style="margin-bottom:14px">${T.badge(state === "Working" ? "Present" : state)}</div>
     <div class="punch-times"><div><small>Login</small><b>${T.fmtTime(a?.check_in)}</b></div><div><small>Logout</small><b>${T.fmtTime(a?.check_out)}</b></div>
-    <div><small>Shift</small><b>${T.fmtTime(workStart)} – ${T.fmtTime(workEnd)}</b></div></div>
-    <div class="row mt"><span class="muted">${a && ["Absent", "Leave"].includes(a.status) ? "Marked by admin for today" : "Attendance is marked automatically when you sign in and out"}</span></div></div></div>`;
+    <div><small>${p.left ? "Left today" : "Today's target"}</small><b>${timer(a, shift, at, "left")}</b></div></div>
+    ${a && ["Absent", "Leave"].includes(a.status) ? '<div class="row mt"><span class="muted">Marked by admin for today</span></div>' : ""}</div></div>`;
 };
 
 const bindPunch = (el) => el.querySelectorAll("[data-act]").forEach((b) => (b.onclick = async () => {
@@ -99,6 +115,7 @@ const meetingRow = (m) => `<div class="li"><div class="time-chip">${T.fmtTime(m.
 
 /* ---------------- Dashboard ---------------- */
 V.dashboard = async (el) => {
+  const at = Date.now();
   const [d, team] = await Promise.all([T.api("/api/me/dashboard"), T.api("/api/me/team").catch(() => [])]);
   const hour = T.now().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -107,17 +124,17 @@ V.dashboard = async (el) => {
   const next = d.meetings.find((m) => m.state !== "Completed");
   el.innerHTML = `<div>
     <div class="card hero"><div class="row between wrap"><div><h2>${greet}, ${T.esc(d.user.name.split(" ")[0])} ✨</h2>
-      <p>${T.esc(d.user.designation)} · ${T.esc(d.user.department)} — you have ${open} open task${open === 1 ? "" : "s"} and ${d.meetings.length} meeting${d.meetings.length === 1 ? "" : "s"} today.</p></div>
+      <p>${d.user.designation ? T.esc(d.user.designation) + " — you" : "You"} have ${open} open task${open === 1 ? "" : "s"} and ${d.meetings.length} meeting${d.meetings.length === 1 ? "" : "s"} today.</p></div>
       ${next ? `<div style="background:rgba(255,255,255,.14);padding:12px 16px;border-radius:14px;position:relative"><div class="small" style="opacity:.8">${next.state === "In Progress" ? "Happening now" : "Up next"}</div><b>${T.esc(next.title)}</b><div class="small">${T.fmtTime(next.start_time)} · ${T.esc(next.location)}</div></div>` : ""}</div></div>
 
     <div class="grid g-3 mt">
-      ${T.stat("Today's attendance", d.attendance?.check_in ? T.fmtTime(d.attendance.check_in) : (d.attendance?.status || "—"), "check", "green", d.attendance ? T.badge(d.attendance.check_out ? "Logged out" : d.attendance.status) : "Not marked yet")}
+      ${T.stat("Today's attendance", d.attendance?.check_in ? timer(d.attendance, d.shift_hours, at, "worked") : (d.attendance?.status || "—"), "check", "green", d.attendance ? T.badge(d.attendance.check_out ? "Logged out" : d.attendance.status) : "Not marked yet")}
       ${T.stat("Today's tasks", `${done}/${d.tasks.length}`, "list", "indigo", `${open} remaining`)}
       ${T.stat("Meetings today", d.meetings.length, "video", "pink", next ? `Next: ${T.fmtTime(next.start_time)}` : "No more today")}
     </div>
 
     <div class="grid mt">
-      <div class="card"><div class="card-h"><h3>Today's attendance</h3><span class="hint">${T.now().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</span></div>${punchCard(d.attendance, d.work_start, d.work_end, d.now)}</div>
+      <div class="card"><div class="card-h"><h3>Today's attendance</h3><span class="hint">${T.now().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</span></div>${punchCard(d.attendance, d.shift_hours, at)}</div>
     </div>
 
     <div class="grid g-2 mt">
@@ -125,7 +142,7 @@ V.dashboard = async (el) => {
       <div class="grid" style="align-content:start">
         <div class="card"><div class="card-h"><h3>Today's meetings</h3><a class="hint" href="#meetings">All meetings</a></div><div class="list">${d.meetings.map(meetingRow).join("") || '<div class="muted">No meetings today</div>'}</div></div>
         <div class="card"><div class="card-h"><h3>My team</h3><span class="hint row" style="gap:6px"><span class="live-dot"></span>Live</span></div><div class="list">
-          ${team.map((t) => `<div class="li"><div class="grow">${T.person(t, t.designation)}</div>${T.statusBadge(t.live_status)}</div>`).join("") || `<div class="muted">${d.user.department ? "No one else in your department yet" : "You're not assigned to a department yet"}</div>`}</div></div>
+          ${team.map((t) => `<div class="li"><div class="grow">${T.person(t, t.designation)}</div>${T.statusBadge(t.live_status)}</div>`).join("") || `<div class="muted">No teammates yet</div>`}</div></div>
         <div class="card"><div class="card-h"><h3>My task progress</h3></div>${T.donut([{ label: "Assigned", value: d.task_counts.Assigned, color: "#f59e0b" }, { label: "In Progress", value: d.task_counts["In Progress"], color: "#3b82f6" }, { label: "Submitted", value: d.task_counts.Submitted, color: "#8b5cf6" }, { label: "Approved", value: d.task_counts.Approved, color: "#10b981" }], "Tasks")}</div>
       </div>
     </div></div>`;
@@ -134,16 +151,20 @@ V.dashboard = async (el) => {
 
 /* ---------------- Attendance ---------------- */
 V.attendance = async (el) => {
-  const { today: a, now } = await T.api("/api/me/attendance");
-  const checkedIn = !!a?.check_in, out = !!a?.check_out;
-  const worked = Math.max(0, elapsed(a, now).h - (a?.break_minutes || 0) / 60);
-  const hrs = `${Math.floor(worked)}h ${Math.round((worked % 1) * 60)}m`;
+  const at = Date.now();
+  const { today: a, shift_hours } = await T.api("/api/me/attendance");
+  const checkedIn = !!a?.check_in, out = !!a?.check_out, p = dayProgress(a, shift_hours);
+  const sessions = a?.sessions || [];
   const brk = a?.break_minutes ? `${a.break_minutes} min${a.on_break ? " (on break)" : ""}` : (a?.on_break ? "On break" : "—");
   const btn = (act, cls, icon, label) => `<button class="btn ${cls} lg" data-act="${act}">${T.icon(icon)}${label}</button>`;
   el.innerHTML = `<div class="card"><div class="card-h"><h3>Attendance</h3></div>
     <div class="punch-times"><div><small>Login time</small><b>${T.fmtTime(a?.check_in)}</b></div><div><small>Break</small><b>${brk}</b></div>
-    <div><small>Logout time</small><b>${T.fmtTime(a?.check_out)}</b></div><div><small>Hours</small><b>${checkedIn ? hrs : "—"}</b></div></div>
-    <div class="row mt">${!checkedIn ? '<span class="muted">Attendance is marked automatically when you sign in.</span>'
+    <div><small>Logout time</small><b>${T.fmtTime(a?.check_out)}</b></div><div><small>Hours worked</small><b>${checkedIn ? timer(a, shift_hours, at, "worked") : "—"}</b></div>
+    <div><small>${p.left || !checkedIn ? `Left of ${shift_hours}h` : "Daily target"}</small><b>${!checkedIn ? "—" : timer(a, shift_hours, at, "left")}</b></div></div>
+    ${checkedIn ? `<div class="progress mt" title="${p.pct}% of the ${shift_hours}-hour day"><i style="width:${p.pct}%"></i></div>` : ""}
+    ${sessions.length ? `<div class="mt"><div class="small muted" style="margin-bottom:6px">Today's sessions — your hours keep adding up each time you sign in</div>
+      ${sessions.map((s, i) => `<div class="row" style="gap:10px;padding:6px 0;border-top:1px solid var(--border)"><span class="muted small" style="width:70px">Session ${i + 1}</span><b>${T.fmtTime(s.start_time)}</b> → <b>${s.end_time ? T.fmtTime(s.end_time) : "now"}</b>${s.end_time ? "" : ` <span class="badge b-green">Running</span>`}</div>`).join("")}</div>` : ""}
+    <div class="row mt">${!checkedIn ? ""
       : out ? '<span class="muted bold">Logged out for today. Signing in again continues the day.</span>'
       : a.on_break ? btn("break/end", "primary", "tick", "End break") : btn("break/start", "ghost", "clock", "Start break")}</div></div>`;
   bindPunch(el);
@@ -205,15 +226,16 @@ V.reports = async (el, n = 29) => {
 
 /* ---------------- Profile ---------------- */
 V.project = (el) => T.projectView(el, ME.user);
+V.chat = (el) => T.chatView(el);
 
 V.organization = (el) => T.orgView(el);
 
 V.profile = async (el) => {
   const me = (await T.api("/api/me")).user;
   el.innerHTML = `<div><div class="card hero"><div class="profile-head row">${me.photo ? T.avatar(me, "lg") : `<div class="avatar lg" style="background:rgba(255,255,255,.2)">${T.esc(T.initials(me.name))}</div>`}
-    <div><h2>${T.esc(me.name)}</h2><p>${T.esc(me.designation)} · ${T.esc(me.department)}</p>${T.photoControl(me)}</div></div></div>
+    <div><h2>${T.esc(me.name)}</h2><p>${T.esc(me.designation)}</p>${T.photoControl(me)}</div></div></div>
     <div class="grid g-2 mt"><div class="card"><div class="card-h"><h3>Personal details</h3></div><dl class="kv">
-      <dt>Email</dt><dd>${T.esc(me.email)}</dd><dt>Phone</dt><dd>${T.esc(me.phone || "—")}</dd><dt>Gender</dt><dd>${T.esc(me.gender || "—")}</dd><dt>Address</dt><dd style="white-space:pre-wrap">${T.esc(me.address || "—")}</dd><dt>Department</dt><dd>${T.esc(me.department)}</dd>
+      <dt>Email</dt><dd>${T.esc(me.email)}</dd><dt>Phone</dt><dd>${T.esc(me.phone || "—")}</dd><dt>Gender</dt><dd>${T.esc(me.gender || "—")}</dd><dt>Address</dt><dd style="white-space:pre-wrap">${T.esc(me.address || "—")}</dd>
       <dt>Designation</dt><dd>${T.esc(me.designation)}</dd><dt>Joined</dt><dd>${T.fmtDate(me.joined)}</dd><dt>Employee ID</dt><dd>TM-${String(me.id).padStart(4, "0")}</dd></dl>
       <form id="pf" class="mt"><div class="form-grid">${T.field("Display name", "name", me.name)}${T.field("Phone", "phone", me.phone)}</div><button class="btn primary mt">${T.icon("tick")}Save profile</button></form></div>
     <form class="card" id="pw"><div class="card-h"><h3>Change password</h3></div><div class="form-grid">${T.field("Current password", "current", "", "password", "full")}
@@ -237,13 +259,14 @@ T.boot("employee", (me) => {
     me, tagline: "Employee Workspace", views: V,
     nav: [
       { id: "dashboard", label: "Dashboard", icon: "grid", refresh: 60000 },
-      { id: "attendance", label: "Attendance", icon: "check" },
+      { id: "attendance", label: "Attendance", icon: "check", refresh: 60000 },
       { id: "tasks", label: "My Tasks", icon: "list" },
       { id: "meetings", label: "Meetings", icon: "video" },
       { id: "organization", label: "Organization", icon: "network", perm: "directory.view", sub: "Employee directory, organization chart and teams" },
+      { id: "chat", label: "Chat", icon: "chat", perm: "directory.view", sub: "Direct messages, groups, invitations and join requests" },
       { id: "reports", label: "My Reports", icon: "chart" },
       { id: "profile", label: "My Profile", icon: "user", sub: "Personal details & security" },
-      { id: "project", label: "Project", icon: "folder", sub: "Share files with your team" },
+      { id: "project", label: "Project Data", icon: "folder", sub: "Share files with your team" },
     ],
   });
 });

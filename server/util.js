@@ -42,6 +42,12 @@ function nowTime() {
   return `${p.hour}:${p.minute}`;
 }
 
+// work sessions and breaks are stamped to the second, so the employee's running timer starts at 00:00:00
+function nowClock() {
+  const p = parts();
+  return `${p.hour}:${p.minute}:${p.second}`;
+}
+
 function nowTs() {
   const p = parts();
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
@@ -90,4 +96,4 @@ async function inMeetingIds() {
   return new Set([...scheduled.map((r) => r.user_id), ...live.map((r) => r.id)]);
 }
 
-module.exports = { today, nowTime, nowTs, addDays, setTimezone, getTimezone, refreshTimezone, setting, audit, meetingState, inMeetingIds, markInMeeting };
+module.exports = { today, nowTime, nowClock, nowTs, addDays, setTimezone, getTimezone, refreshTimezone, setting, audit, meetingState, inMeetingIds, markInMeeting };

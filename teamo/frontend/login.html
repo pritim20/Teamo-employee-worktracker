@@ -32,6 +32,20 @@
 <script src="/static/js/common.js"></script>
 <script>
 document.getElementById("lg1").innerHTML = T.logo;
+
+// A shared chat-group link opens this page: remember it, and go straight in if this browser is already signed in.
+const invite = new URLSearchParams(location.search).get("chat");
+if (invite) {
+  try { localStorage.setItem("teamo-chat-invite", JSON.stringify({ token: invite, at: Date.now() })); } catch (e) {}
+  history.replaceState(null, "", "/");
+  document.getElementById("sub").textContent = "Sign in to join the group chat";
+  (async () => {
+    for (const portal of ["employee", "admin"]) {
+      const r = await fetch("/api/me", { headers: { "X-Portal": portal } }).catch(() => null);
+      if (r?.ok) { location.href = "/" + portal; return; }
+    }
+  })();
+}
 document.getElementById("lf").onsubmit = async (e) => {
   e.preventDefault();
   const err = document.getElementById("err"), btn = document.getElementById("go");

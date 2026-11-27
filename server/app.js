@@ -10,7 +10,7 @@ const {
   generatePasswordHash, checkPasswordHash, writeSession, attachSession,
   publicUser, userPerms, requireLogin, requireStaff, requireEmployee, needsPerm, COOKIE_NAME,
 } = require("./auth");
-const { today, nowTime, nowTs, addDays, setTimezone, getTimezone, refreshTimezone, setting, audit, meetingState, inMeetingIds, markInMeeting } = require("./util");
+const { today, nowTime, nowClock, nowTs, addDays, setTimezone, getTimezone, refreshTimezone, setting, audit, meetingState, inMeetingIds, markInMeeting } = require("./util");
 const { ALL_PERMS, EMPLOYEE_PERMS, LOCKED, MAIL_KEYS, STATUSES } = require("./constants");
 const { mailConfig, sendMail, mailHtml, mailRegistrationReceived, mailCredentials, mailRejected } = require("./mail");
 const { broadcast } = require("./realtime");
@@ -46,19 +46,26 @@ async function markLogin(u) {
   const a = await row("SELECT * FROM attendance WHERE user_id=? AND date=?", [u.id, d]);
   if (a && a.status === "Leave") return;
   if (a && a.check_in) {
-    if (a.check_out) await execute("UPDATE attendance SET check_out=NULL WHERE id=?", [a.id]); // signed back in the same day
+    // signed back in the same day: a new work session starts and the hours keep adding up
+    if (a.check_out) await execute("UPDATE attendance SET check_out=NULL WHERE id=?", [a.id]);
+    if (!(await row("SELECT id FROM attendance_sessions WHERE user_id=? AND date=? AND end_time IS NULL", [u.id, d]))) {
+      await execute("INSERT INTO attendance_sessions(user_id,date,start_time) VALUES(?,?,?)", [u.id, d, nowClock()]);
+    }
     return;
   }
   // only the sign-in time is noted; there is no late mark
   if (a) await execute("UPDATE attendance SET check_in=?, status='Present' WHERE id=?", [t, a.id]);
   else await execute("INSERT INTO attendance(user_id,date,check_in,status) VALUES(?,?,?,'Present')", [u.id, d, t]);
+  await execute("DELETE FROM attendance_sessions WHERE user_id=? AND date=?", [u.id, d]);
+  await execute("INSERT INTO attendance_sessions(user_id,date,start_time) VALUES(?,?,?)", [u.id, d, nowClock()]);
 }
 
 async function markLogout(u) {
   const a = await row("SELECT * FROM attendance WHERE user_id=? AND date=?", [u.id, today()]);
   if (!a || !a.check_in) return;
   const t = nowTime();
-  await execute("UPDATE breaks SET end_time=? WHERE user_id=? AND date=? AND end_time IS NULL", [t, u.id, today()]);
+  await execute("UPDATE breaks SET end_time=? WHERE user_id=? AND date=? AND end_time IS NULL", [nowClock(), u.id, today()]);
+  await execute("UPDATE attendance_sessions SET end_time=? WHERE user_id=? AND date=? AND end_time IS NULL", [nowClock(), u.id, today()]);
   await execute("UPDATE attendance SET check_out=? WHERE id=?", [t, a.id]);
 }
 
@@ -97,7 +104,8 @@ app.post("/api/logout", requireLogin(), async (req, res) => {
 });
 
 app.get("/api/me", requireLogin(), async (req, res) => {
-  res.json({ user: publicUser(req.user), perms: await userPerms(req.user), company: await setting("company_name", "Teamo"), server_time: nowTs(), timezone: getTimezone() });
+  const lead = await row("SELECT 1 x FROM teams WHERE lead_id=? LIMIT 1", [req.user.id]);
+  res.json({ user: { ...publicUser(req.user), is_lead: !!lead }, perms: await userPerms(req.user), company: await setting("company_name", "Teamo"), server_time: nowTs(), timezone: getTimezone() });
 });
 
 // Rate limit is per warm function instance only (no shared store yet) — good enough
@@ -172,9 +180,9 @@ app.get("/api/admin/dashboard", requireStaff(), async (req, res) => {
 
   const [
     emps, attRows, meetIds, pendingRow, overdueRow, weekCounts, taskStatCounts,
-    meetingsToday, recent, departments, topTasks,
+    meetingsToday, recent, topTasks,
   ] = await Promise.all([
-    rows("SELECT id,name,designation,department,status,color FROM users WHERE role='employee' AND active=1 ORDER BY name"),
+    rows("SELECT id,name,designation,status,color FROM users WHERE role='employee' AND active=1 ORDER BY name"),
     rows("SELECT * FROM attendance WHERE date=?", [d]),
     inMeetingIds(),
     row("SELECT COUNT(*) c FROM tasks WHERE status!='Approved'"),
@@ -183,7 +191,6 @@ app.get("/api/admin/dashboard", requireStaff(), async (req, res) => {
     Promise.all(taskStatuses.map((s) => row("SELECT COUNT(*) c FROM tasks WHERE status=?", [s]))),
     rows("SELECT m.*, (SELECT COUNT(*) FROM meeting_participants WHERE meeting_id=m.id) participants FROM meetings m WHERE date=? ORDER BY start_time", [d]),
     rows("SELECT * FROM audit_log ORDER BY id DESC LIMIT 6"),
-    rows("SELECT department label, COUNT(*) value FROM users WHERE role='employee' AND active=1 GROUP BY department ORDER BY value DESC"),
     rows("SELECT t.*, u.name assignee FROM tasks t LEFT JOIN users u ON u.id=t.assigned_to WHERE t.status!='Approved' " +
       "ORDER BY CASE t.priority WHEN 'High' THEN 0 WHEN 'Medium' THEN 1 ELSE 2 END, due_date LIMIT 6"),
   ]);
@@ -214,7 +221,7 @@ app.get("/api/admin/dashboard", requireStaff(), async (req, res) => {
     total: emps.length, present, absent: emps.length - present - onLeave, on_leave: onLeave,
     in_meeting: [...meetIds].filter((i) => empIds.has(i)).length,
     pending_tasks: pending, overdue, week, task_stats: taskStats, live,
-    meetings_today: meetingsToday, recent, departments, top_tasks: topTasks,
+    meetings_today: meetingsToday, recent, top_tasks: topTasks,
   });
 });
 
@@ -226,6 +233,7 @@ function validateUserPayload(b, creating) {
   }
   if (b.email && !b.email.includes("@")) return "Enter a valid email";
   if (b.role && !["admin", "manager", "employee"].includes(b.role)) return "Invalid role";
+  if (b.job_role && !["Engineer", "Team Lead"].includes(b.job_role)) return "Invalid role";
   return null;
 }
 
@@ -238,8 +246,8 @@ app.post("/api/employees", requireStaff("employees.manage"), async (req, res) =>
   if (await row("SELECT id FROM users WHERE lower(email)=?", [b.email.trim().toLowerCase()])) return res.status(400).json({ error: "Email already exists" });
   const { COLORS } = require("./constants");
   const uid = await execute(
-    "INSERT INTO users(name,email,password,role,department,designation,phone,joined,color,address,gender) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-    [b.name.trim(), b.email.trim().toLowerCase(), generatePasswordHash(b.password), role, b.department || "", b.designation || "",
+    "INSERT INTO users(name,email,password,role,job_role,designation,phone,joined,color,address,gender) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+    [b.name.trim(), b.email.trim().toLowerCase(), generatePasswordHash(b.password), role, b.job_role || "Engineer", b.designation || "",
      b.phone || "", b.joined || today(), COLORS[Math.floor(Math.random() * COLORS.length)], (b.address || "").slice(0, 300),
      ["Male", "Female", "Other"].includes(b.gender) ? b.gender : ""]
   );
@@ -258,7 +266,7 @@ app.put("/api/employees/:uid", requireStaff("employees.manage"), async (req, res
   if (err) return res.status(400).json({ error: err });
   if (uid === me.id && b.role && b.role !== u.role) return res.status(400).json({ error: "You cannot change your own role" });
   const fields = {};
-  for (const k of ["name", "email", "role", "department", "designation", "phone", "address", "gender", "joined", "active"]) {
+  for (const k of ["name", "email", "role", "job_role", "designation", "phone", "address", "gender", "joined", "active"]) {
     if (k in b) fields[k] = b[k];
   }
   if ("email" in fields) {
@@ -282,6 +290,8 @@ app.delete("/api/employees/:uid", requireStaff("employees.manage"), async (req, 
   if (u.role === "admin" && req.user.role !== "admin") return res.status(403).json({ error: "Only admins can delete admin accounts" });
   await execute("DELETE FROM meeting_participants WHERE user_id=?", [uid]);
   await execute("DELETE FROM attendance WHERE user_id=?", [uid]);
+  await execute("DELETE FROM attendance_sessions WHERE user_id=?", [uid]);
+  for (const t of ["chat_members", "chat_invites", "chat_requests"]) await execute(`DELETE FROM ${t} WHERE user_id=?`, [uid]);
   await execute("UPDATE tasks SET assigned_to=NULL WHERE assigned_to=?", [uid]);
   await execute("DELETE FROM users WHERE id=?", [uid]);
   await audit(req, "EMPLOYEE_DELETE", `Deleted ${u.name} (${u.email})`);
@@ -305,8 +315,8 @@ app.post("/api/registrations/:uid/decision", requireStaff("employees.manage"), a
     if (!login.includes("@") || !domain.includes(".") || login.includes(" ")) return res.status(400).json({ error: "Enter the employee's company email id" });
     if (pw.length < 6) return res.status(400).json({ error: "The password must be at least 6 characters" });
     if (await row("SELECT id FROM users WHERE lower(email)=? AND id!=?", [login, uid])) return res.status(400).json({ error: "That email id is already used by someone else" });
-    await execute("UPDATE users SET approval='approved', active=1, email=?, password=?, department=?, designation=? WHERE id=?",
-      [login, generatePasswordHash(pw), (b.department || "").trim().slice(0, 80), (b.designation || "").trim().slice(0, 80), uid]);
+    await execute("UPDATE users SET approval='approved', active=1, email=?, password=?, designation=? WHERE id=?",
+      [login, generatePasswordHash(pw), (b.designation || "").trim().slice(0, 80), uid]);
     await audit(req, "REGISTRATION_APPROVE", `Approved ${u.name} as ${login}`);
     // The frontend already has a graceful fallback for emailed:false — it shows the
     // credentials for the admin to share manually if sending fails or mail isn't set up.
@@ -539,14 +549,16 @@ app.post("/api/tasks/:tid/review", requireStaff("tasks.manage"), async (req, res
 
 app.get("/api/attendance", requireStaff("attendance.manage"), async (req, res) => {
   const d = req.query.date || today();
-  const emps = await rows("SELECT id,name,department,designation,color FROM users WHERE role='employee' AND active=1 ORDER BY name");
+  const emps = await rows("SELECT id,name,designation,color FROM users WHERE role='employee' AND active=1 ORDER BY name");
   const attRows = await rows("SELECT * FROM attendance WHERE date=?", [d]);
   const att = Object.fromEntries(attRows.map((r) => [r.user_id, r]));
+  const wm = await workedMap(attRows);
   const out = emps.map((e) => {
     const a = att[e.id];
-    return { ...e, check_in: a ? a.check_in : null, check_out: a ? a.check_out : null, status: a ? a.status : "Not marked", note: a ? a.note : "" };
+    return { ...e, check_in: a ? a.check_in : null, check_out: a ? a.check_out : null, status: a ? a.status : "Not marked", note: a ? a.note : "",
+      worked_minutes: a ? wm.get(`${e.id}|${d}`) || 0 : 0 };
   });
-  res.json({ date: d, records: out });
+  res.json({ date: d, records: out, shift_hours: await shiftHours() });
 });
 
 app.post("/api/attendance", requireStaff("attendance.manage"), async (req, res) => {
@@ -562,6 +574,8 @@ app.post("/api/attendance", requireStaff("attendance.manage"), async (req, res) 
   } else {
     await execute("INSERT INTO attendance(user_id,date,check_in,check_out,status,note) VALUES(?,?,?,?,?,?)", [uid, d, ci, co, st, b.note || ""]);
   }
+  await execute("DELETE FROM attendance_sessions WHERE user_id=? AND date=?", [uid, d]);
+  if (ci) await execute("INSERT INTO attendance_sessions(user_id,date,start_time,end_time) VALUES(?,?,?,?)", [uid, d, ci, co]);
   const u = await row("SELECT name FROM users WHERE id=?", [uid]);
   await audit(req, "ATTENDANCE_MARK", `${u ? u.name : uid} marked ${st} on ${d}`);
   res.json({ ok: true });
@@ -661,6 +675,36 @@ app.delete("/api/meetings/:mid", requireStaff("meetings.manage"), async (req, re
 
 // ----------------------------------------------------------------- reports
 
+// ---- worked hours: every sign-in/sign-out session of the day added together, minus breaks ----
+const SHIFT_DEFAULT = 9;
+async function shiftHours() {
+  const v = parseFloat(await setting("shift_hours", String(SHIFT_DEFAULT)));
+  return v > 0 && v <= 24 ? v : SHIFT_DEFAULT;
+}
+// minutes worked per (user, day) for the given attendance rows -> Map("uid|date" -> minutes)
+async function workedMap(att) {
+  const out = new Map();
+  if (!att.length) return out;
+  const uids = [...new Set(att.map((a) => a.user_id))], dates = att.map((a) => a.date).sort();
+  const d = today(), t = nowClock();
+  // a session still open today counts up to now; one left open on an earlier day can't be timed and counts as 0
+  const span = (tbl) => `SELECT user_id, date, SUM(GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(end_time, CASE WHEN date=? THEN ?::text END)::time - start_time::time)) / 60)) AS m, COUNT(*)::int AS n ` +
+    `FROM ${tbl} WHERE user_id = ANY(?::int[]) AND date BETWEEN ? AND ? GROUP BY user_id, date`;
+  const args = [d, t, uids, dates[0], dates[dates.length - 1]];
+  const [ss, bb] = await Promise.all([rows(span("attendance_sessions"), args), rows(span("breaks"), args)]);
+  const sMap = new Map(ss.map((r) => [`${r.user_id}|${r.date}`, Number(r.m)])), bMap = new Map(bb.map((r) => [`${r.user_id}|${r.date}`, Number(r.m)]));
+  for (const a of att) {
+    const k = `${a.user_id}|${a.date}`;
+    // records from before sessions existed (or none logged) fall back to first login -> last logout
+    const mins = sMap.has(k) ? sMap.get(k) : hoursBetween(a.check_in, a.check_out || (a.date === d ? t : null)) * 60;
+    const net = Math.max(0, mins - (bMap.get(k) || 0));
+    a.worked_seconds = Math.round(net * 60);
+    out.set(k, Math.round(net));
+  }
+  return out;
+}
+const hrs1 = (mins) => Math.round((mins / 60) * 10) / 10;
+
 function hoursBetween(a, b) {
   if (!a || !b) return 0.0;
   const [h1, m1] = a.split(":").map(Number), [h2, m2] = b.split(":").map(Number);
@@ -672,7 +716,8 @@ async function employeeReport(uid, dFrom, dTo) {
   const present = att.filter((a) => a.status === "Present").length;
   const absent = att.filter((a) => a.status === "Absent").length;
   const leave = att.filter((a) => a.status === "Leave").length;
-  const hours = Math.round(att.reduce((s, a) => s + hoursBetween(a.check_in, a.check_out), 0) * 10) / 10;
+  const wm = await workedMap(att);
+  const hours = hrs1([...wm.values()].reduce((s, m) => s + m, 0));
   const tasks = await rows("SELECT status FROM tasks WHERE assigned_to=?", [uid]);
   const done = tasks.filter((t) => t.status === "Approved").length;
   const meetings = (await row(
@@ -693,10 +738,11 @@ async function attendanceHistory(uid, dFrom, dTo) {
   const args = [dFrom, dTo];
   if (uid) { where += " AND a.user_id=?"; args.push(uid); }
   const recs = await rows(
-    "SELECT a.date,a.check_in,a.check_out,a.status,u.id user_id,u.name,u.department,u.color FROM attendance a " +
+    "SELECT a.date,a.check_in,a.check_out,a.status,u.id user_id,u.name,u.color FROM attendance a " +
     "JOIN users u ON u.id=a.user_id WHERE u.role='employee' AND " + where + " ORDER BY a.date DESC, u.name", args
   );
-  for (const r of recs) r.hours = hoursBetween(r.check_in, r.check_out);
+  const wm = await workedMap(recs);
+  for (const r of recs) r.hours = hrs1(wm.get(`${r.user_id}|${r.date}`) || 0);
   return recs;
 }
 
@@ -715,7 +761,7 @@ function reportRange(req) {
 
 app.get("/api/reports", requireStaff("reports.view"), async (req, res) => {
   const [dFrom, dTo] = reportRange(req);
-  const emps = await rows("SELECT id,name,department,designation,color FROM users WHERE role='employee' AND active=1 ORDER BY name");
+  const emps = await rows("SELECT id,name,designation,color FROM users WHERE role='employee' AND active=1 ORDER BY name");
   const data = await Promise.all(emps.map(async (e) => ({ ...e, ...(await employeeReport(e.id, dFrom, dTo)) })));
 
   const trendDays = [];
@@ -727,16 +773,9 @@ app.get("/api/reports", requireStaff("reports.view"), async (req, res) => {
     const c = (await row("SELECT COUNT(*) c FROM attendance WHERE date=? AND status='Present'", [iso])).c;
     return { label: d.toLocaleDateString("en-US", { day: "2-digit", month: "short" }), value: c };
   }));
-  const dept = {};
-  for (const r of data) {
-    const key = r.department || "Other";
-    dept[key] = dept[key] || { label: key, hours: 0, done: 0 };
-    dept[key].hours += r.hours;
-    dept[key].done += r.tasks_done;
-  }
   res.json({
     range: { from: dFrom, to: dTo }, employees: data, trend,
-    records: await attendanceHistory(null, dFrom, dTo), completed_tasks: await completedTasks(null, dFrom, dTo), departments: Object.values(dept),
+    records: await attendanceHistory(null, dFrom, dTo), completed_tasks: await completedTasks(null, dFrom, dTo),
     totals: {
       hours: Math.round(data.reduce((s, r) => s + r.hours, 0) * 10) / 10,
       avg_attendance: data.length ? Math.round(data.reduce((s, r) => s + r.attendance_rate, 0) / data.length) : 0,
@@ -753,12 +792,12 @@ function csvRow(fields) { return fields.map(csvField).join(",") + "\r\n"; }
 
 app.get("/api/reports/export", requireStaff("reports.view"), async (req, res) => {
   const [dFrom, dTo] = reportRange(req);
-  const emps = await rows("SELECT id,name,department,designation FROM users WHERE role='employee' AND active=1 ORDER BY name");
-  let csv = csvRow(["Name", "Department", "Designation", "Present", "Absent", "Leave", "Hours",
+  const emps = await rows("SELECT id,name,designation FROM users WHERE role='employee' AND active=1 ORDER BY name");
+  let csv = csvRow(["Name", "Designation", "Present", "Absent", "Leave", "Hours",
     "Avg Hours/Day", "Attendance %", "Tasks", "Tasks Done", "Completion %", "Meetings"]);
   for (const e of emps) {
     const r = await employeeReport(e.id, dFrom, dTo);
-    csv += csvRow([e.name, e.department, e.designation, r.present, r.absent, r.leave, r.hours,
+    csv += csvRow([e.name, e.designation, r.present, r.absent, r.leave, r.hours,
       r.avg_hours, r.attendance_rate, r.tasks_total, r.tasks_done, r.completion_rate, r.meetings]);
   }
   await audit(req, "REPORT_EXPORT", `Exported report ${dFrom} to ${dTo}`);
@@ -783,7 +822,7 @@ app.get("/api/settings", requireStaff(), async (req, res) => {
 
 app.put("/api/settings", requireStaff("settings.manage"), async (req, res) => {
   const b = { ...(req.body || {}) };
-  const allowed = ["company_name", "work_start", "work_end", "timezone", "week_start", ...MAIL_KEYS];
+  const allowed = ["company_name", "work_start", "work_end", "shift_hours", "timezone", "week_start", ...MAIL_KEYS];
   if ("mail_port" in b && String(b.mail_port).trim() && !/^\d+$/.test(String(b.mail_port).trim())) return res.status(400).json({ error: "Mail port must be a number" });
   if (b.mail_password === "") delete b.mail_password; // blank means "keep the saved password"
   if ("timezone" in b && !setTimezone(String(b.timezone).trim())) return res.status(400).json({ error: "Unknown timezone. Use a name like Asia/Kolkata or Europe/London." });
@@ -856,7 +895,11 @@ async function breakMinutes(uid, d) {
 
 async function todayAtt(uid) {
   const a = await row("SELECT * FROM attendance WHERE user_id=? AND date=?", [uid, today()]);
-  if (a) [a.break_minutes, a.on_break] = await breakMinutes(uid, today());
+  if (a) {
+    [a.break_minutes, a.on_break] = await breakMinutes(uid, today());
+    a.worked_minutes = (await workedMap([a])).get(`${uid}|${a.date}`) || 0;
+    a.sessions = await rows("SELECT start_time,end_time FROM attendance_sessions WHERE user_id=? AND date=? ORDER BY id", [uid, a.date]);
+  }
   return a;
 }
 
@@ -881,7 +924,7 @@ app.get("/api/me/dashboard", requireEmployee(), async (req, res) => {
   const mondayOffset = dow === 0 ? 6 : dow - 1;
   const weekFrom = addDays(d, -mondayOffset);
 
-  const [tasks, allTasks, week, meetIds, attendance, meetings, workStart, workEnd] = await Promise.all([
+  const [tasks, allTasks, week, meetIds, attendance, meetings, shift] = await Promise.all([
     rows(
       "SELECT *, (SELECT COUNT(*) FROM task_comments k WHERE k.task_id=tasks.id) comment_count, " +
       "(SELECT text FROM task_feedback f WHERE f.task_id=tasks.id ORDER BY f.id DESC LIMIT 1) last_feedback, " +
@@ -895,27 +938,26 @@ app.get("/api/me/dashboard", requireEmployee(), async (req, res) => {
     inMeetingIds(),
     todayAtt(u.id),
     myMeetings(u.id, d),
-    setting("work_start", "09:30"),
-    setting("work_end", "18:30"),
+    shiftHours(),
   ]);
 
   const status = meetIds.has(u.id) ? "In Meeting" : u.status;
   const taskCounts = {};
   for (const s of ["Assigned", "In Progress", "Submitted", "Approved"]) taskCounts[s] = allTasks.filter((t) => t.status === s).length;
-  const weekHours = Math.round(week.reduce((s, a) => s + hoursBetween(a.check_in, a.check_out || (a.date === d ? nowTime() : null)), 0) * 10) / 10;
+  const weekHours = hrs1([...(await workedMap(week)).values()].reduce((s, m) => s + m, 0));
   res.json({
     user: publicUser(u), attendance, tasks, meetings, status, statuses: STATUSES,
-    task_counts: taskCounts, week_hours: weekHours, work_start: workStart, work_end: workEnd, now: nowTime(),
+    task_counts: taskCounts, week_hours: weekHours, shift_hours: shift, now: nowTime(),
   });
 });
 
 app.get("/api/me/team", requireEmployee(), async (req, res) => {
   const u = req.user;
-  if (!u.department) return res.json([]);
   const meetIds = await inMeetingIds();
   const team = await rows(
-    "SELECT id,name,color,department,designation,status FROM users WHERE role='employee' AND active=1 AND department=? AND id!=? ORDER BY name",
-    [u.department, u.id]
+    "SELECT id,name,color,designation,status FROM users WHERE role='employee' AND active=1 AND id!=? " +
+    "AND id IN (SELECT user_id FROM team_members WHERE team_id IN (SELECT team_id FROM team_members WHERE user_id=?)) ORDER BY name",
+    [u.id, u.id]
   );
   res.json(team.map((e) => ({ ...e, live_status: meetIds.has(e.id) ? "In Meeting" : e.status })));
 });
@@ -926,7 +968,7 @@ app.post("/api/me/break/:action", requireEmployee(), async (req, res) => {
   const u = req.user, action = req.params.action;
   const a = await todayAtt(u.id);
   if (!a || !a.check_in || a.check_out) return res.status(400).json({ error: "You must be checked in to take a break" });
-  const t = nowTime();
+  const t = nowClock();
   const openB = await row("SELECT * FROM breaks WHERE user_id=? AND date=? AND end_time IS NULL", [u.id, today()]);
   if (action === "start") {
     if (openB) return res.status(400).json({ error: "Break already started" });
@@ -954,8 +996,9 @@ app.put("/api/me/status", requireEmployee(), async (req, res) => {
 app.get("/api/me/attendance", requireEmployee(), async (req, res) => {
   const u = req.user;
   const recs = await rows("SELECT * FROM attendance WHERE user_id=? ORDER BY date DESC LIMIT 60", [u.id]);
-  for (const r of recs) r.hours = hoursBetween(r.check_in, r.check_out);
-  res.json({ today: await todayAtt(u.id), records: recs, now: nowTime() });
+  const wm = await workedMap(recs);
+  for (const r of recs) r.hours = hrs1(wm.get(`${r.user_id}|${r.date}`) || 0);
+  res.json({ today: await todayAtt(u.id), records: recs, shift_hours: await shiftHours(), now: nowTime() });
 });
 
 app.get("/api/me/tasks", requireEmployee(), async (req, res) => {
@@ -1015,12 +1058,13 @@ app.get("/api/me/reports", requireEmployee(), async (req, res) => {
   const [dFrom, dTo] = reportRange(req);
   const attList = await rows("SELECT * FROM attendance WHERE user_id=? AND date BETWEEN ? AND ?", [u.id, dFrom, dTo]);
   const att = Object.fromEntries(attList.map((a) => [a.date, a]));
+  const wm = await workedMap(attList);
   const days = [];
   for (let d = new Date(`${dFrom}T00:00:00`), end = new Date(`${dTo}T00:00:00`); d <= end; d.setDate(d.getDate() + 1)) {
     if (d.getDay() >= 1 && d.getDay() <= 5) {
       const iso = d.toISOString().slice(0, 10);
       const a = att[iso];
-      days.push({ label: d.toLocaleDateString("en-US", { day: "2-digit", month: "short" }), value: a ? hoursBetween(a.check_in, a.check_out) : 0, status: a ? a.status : "-" });
+      days.push({ label: d.toLocaleDateString("en-US", { day: "2-digit", month: "short" }), value: a ? hrs1(wm.get(`${a.user_id}|${a.date}`) || 0) : 0, status: a ? a.status : "-" });
     }
   }
   res.json({
@@ -1260,6 +1304,7 @@ app.delete("/api/project-files/:id", requireLogin(), async (req, res) => {
 });
 
 require("./org")(app); // directory, org chart, teams
+require("./chat")(app); // direct messages and group chat
 
 // Catches anything else thrown/rejected by a route (the async-handler wrapper above turns
 // a rejected promise into this, instead of an unhandled rejection that crashes the function).

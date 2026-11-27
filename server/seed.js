@@ -12,21 +12,21 @@ const { today, nowTs } = require("./util");
 async function seedDemoAccounts() {
   console.log("  Creating demo accounts ...");
   const defaults = {
-    company_name: "Teamo Technologies", work_start: "09:30", work_end: "18:30",
+    company_name: "Teamo Technologies", shift_hours: "9",
     late_grace_minutes: "10", timezone: "Asia/Kolkata", week_start: "Monday",
   };
   for (const [k, v] of Object.entries(defaults)) {
     await execute("INSERT INTO settings VALUES(?,?) ON CONFLICT (key) DO NOTHING", [k, v]);
   }
   const people = [
-    ["Aarav Admin", "admin@teamo.com", "admin123", "admin", "Management", "Administrator"],
-    ["Priya Sharma", "priya@teamo.com", "emp123", "employee", "Engineering", "Frontend Developer"],
+    ["Aarav Admin", "admin@teamo.com", "admin123", "admin", "Administrator"],
+    ["Priya Sharma", "priya@teamo.com", "emp123", "employee", "Frontend Developer"],
   ];
   for (let i = 0; i < people.length; i++) {
-    const [name, email, pw, r, dept, des] = people[i];
+    const [name, email, pw, r, des] = people[i];
     await execute(
-      "INSERT INTO users(name,email,password,role,department,designation,phone,joined,status,color) VALUES(?,?,?,?,?,?,?,?,?,?)",
-      [name, email, generatePasswordHash(pw), r, dept, des, "", today(), r === "employee" ? "Offline" : "Available", COLORS[i % COLORS.length]]
+      "INSERT INTO users(name,email,password,role,designation,phone,joined,status,color) VALUES(?,?,?,?,?,?,?,?,?)",
+      [name, email, generatePasswordHash(pw), r, des, "", today(), r === "employee" ? "Offline" : "Available", COLORS[i % COLORS.length]]
     );
   }
   await execute("INSERT INTO audit_log(user_id,user_name,action,details,ip,ts) VALUES(1,'System','SEED','Demo accounts created','-',?)", [nowTs()]);
