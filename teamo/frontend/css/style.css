@@ -478,3 +478,10 @@ img.avatar{object-fit:cover;background:var(--surface-2)}
 .chat-drop button:hover,.chat-drop button:focus-visible{background:var(--brand-soft);color:var(--brand)}
 .chat-drop svg{width:16px;height:16px}
 .chat-head .grow{flex:1}.chat-menu{margin-left:auto}
+/* links in messages, and the preview a group link opens */
+.msg p a{color:var(--brand);text-decoration:underline;word-break:break-all}
+.msg.mine p a{color:#fff}
+.invite{text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 0}
+.invite h2{word-break:break-word}.invite p{max-width:340px;margin:6px 0}
+.invite-ico{width:68px;height:68px;border-radius:22px;display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,var(--brand),var(--brand-2))}.invite-ico svg{width:32px;height:32px}
+.invite .avatars{justify-content:center;align-items:center;margin-top:4px}.invite-more{margin-left:8px;font-size:12px;font-weight:700;color:var(--muted)}

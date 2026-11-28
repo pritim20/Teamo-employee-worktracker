@@ -25,18 +25,42 @@ T.onChatPing = () => {
 };
 T.startChatBadge = () => { T.chatBadge(); setInterval(T.chatBadge, 30000); };
 
-// a link someone opened is remembered by the sign-in page; it is used once the dashboard has loaded
-T.joinPendingChat = async () => {
+/* ---- group links: preview first, then "Request to join" (like other messengers) ---- */
+let pendingInvite = null;
+// a link opened from outside is remembered by the sign-in page; take it once the dashboard has loaded
+T.takePendingInvite = () => {
   let invite;
   try { invite = JSON.parse(localStorage.getItem("teamo-chat-invite")); localStorage.removeItem("teamo-chat-invite"); } catch (e) { return; }
   if (!invite?.token || Date.now() - invite.at > 3600e3) return;
-  try {
-    const r = await T.api("/api/chat/join", { method: "POST", body: { token: invite.token } });
-    if (r.requested) { chatSection = "requests"; T.toast(`Your request to join “${r.name}” was sent to the team lead`); }
-    else { chatSection = "groups"; chatId = r.id; T.toast(`You're in “${r.name}”`); }
-    location.hash = "chat";
-  } catch (e) { T.toast(e.message, "err"); }
+  pendingInvite = invite.token;
+  history.replaceState(null, "", "#chat"); // no hashchange, so the page is drawn once
 };
+// The token of a Teamo group link, or null for any other address. The host is not compared: the same Teamo is reached
+// as localhost, by its network address or by its web address, and a link made on one must open on the others.
+const inviteToken = (href) => {
+  try { const u = new URL(href, location.href), t = u.searchParams.get("chat"); return /^https?:$/.test(u.protocol) && u.pathname === "/" && /^[A-Za-z0-9_-]{24}$/.test(t || "") ? t : null; }
+  catch (e) { return null; }
+};
+// shows the group a link leads to on the Chat page, in this same tab and sign-in
+T.showInvite = (token) => {
+  const root = document.querySelector("[data-chat]");
+  if (root) return root.invite(token);
+  pendingInvite = token;
+  location.hash = "chat";
+};
+// a group link clicked inside Teamo never leaves the page
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]"), token = a && inviteToken(a.href);
+  if (!token || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  T.showInvite(token);
+});
+// message text with web addresses turned into links; everything is escaped, and only http(s) is linked
+const linkify = (text) => text.split(/(https?:\/\/[^\s<>"']+)/g).map((part, i) => {
+  if (!(i % 2)) return T.esc(part);
+  const url = part.replace(/[.,;:!?)\]}]+$/, ""), tail = part.slice(url.length);
+  return `<a href="${T.esc(url)}"${inviteToken(url) ? "" : ' target="_blank" rel="noopener noreferrer"'}>${T.esc(url)}</a>${T.esc(tail)}`;
+}).join("");
 
 T.chatView = async (el) => {
   const existing = el.querySelector("[data-chat]");
@@ -49,7 +73,7 @@ T.chatView = async (el) => {
     <form class="chat-form" data-form hidden><button type="button" class="btn btn-icon" data-act="attach" title="Share a file" aria-label="Share a file">${T.icon("clip")}</button><input type="file" data-file hidden>
       <textarea class="input" name="text" rows="1" maxlength="2000" placeholder="Write a message…" title="Enter sends · Shift + Enter starts a new line"></textarea><button class="btn primary">Send</button></form></section></div>`;
   const root = el.querySelector("[data-chat]"), $ = (s) => root.querySelector(`[data-${s}]`);
-  let data = null, open = null, drawn = "", search = "", loading = null, menuOpen = false;
+  let data = null, open = null, drawn = "", search = "", loading = null, menuOpen = false, invite = null; // invite: a group opened from its link, not joined yet
   const input = () => $("form").elements.text;
   const person = (id) => data?.people.find((p) => p.id === id);
   const api = (url, method = "POST", body) => T.api(`/api/chat${url}`, { method, body: body || (method === "POST" ? {} : undefined) });
@@ -72,7 +96,8 @@ T.chatView = async (el) => {
     const totals = { dms: data.dms.reduce((n, g) => n + g.unread, 0), groups: data.groups.reduce((n, g) => n + g.unread, 0), invites: data.invites.length, requests: data.requests.length };
     $("tabs").innerHTML = CHAT_SECTIONS.map(([k, label, icon]) => `<button type="button" data-s="${k}" class="${k === chatSection ? "on" : ""}" title="${label}" aria-label="${label}">${T.icon(icon)}${count(totals[k])}</button>`).join("");
     $("title").textContent = CHAT_SECTIONS.find(([k]) => k === chatSection)[1];
-    $("new").innerHTML = chatSection === "dms" ? btn('data-act="newdm"', `${T.icon("plus")}New`, "primary") : chatSection === "groups" && data.can_create ? btn('data-act="newgroup"', `${T.icon("plus")}New group`, "primary") : "";
+    $("new").innerHTML = chatSection === "dms" ? btn('data-act="newdm"', `${T.icon("plus")}New`, "primary") : chatSection === "groups" && data.can_create ? btn('data-act="newgroup"', `${T.icon("plus")}New group`, "primary")
+      : chatSection === "invites" && (data.can_create || data.invitable.length) ? btn('data-act="sendinvite"', `${T.icon("plus")}Send invite`, "primary") : "";
     let html = "";
     if (chatSection === "dms") html = data.dms.filter((g) => has(g.name)).map(conv).join("") || none(q ? "No matching chats" : "No direct messages yet. Press New to message someone.");
     if (chatSection === "groups") {
@@ -81,8 +106,14 @@ T.chatView = async (el) => {
         + (other.length ? head("Other groups") + other.map((g) => card(g.name, `${g.size} member${g.size === 1 ? "" : "s"}`,
           g.invited ? btn('data-s="invites"', "See invitation", "primary") : g.requested ? btn(`data-act="unrequest" data-id="${g.id}"`, "Cancel request") : btn(`data-act="request" data-id="${g.id}"`, "Request to join", "primary"))).join("") : "");
     }
-    if (chatSection === "invites") html = data.invites.filter((i) => has(i.name)).map((i) => card(i.name, `Invited by ${T.esc(i.by || "—")} · ${when(i.ts)}`,
-      btn(`data-act="accept" data-id="${i.group_id}"`, "Accept", "primary") + btn(`data-act="decline" data-id="${i.group_id}"`, "Decline"))).join("") || none("No invitations waiting for you.");
+    if (chatSection === "invites") {
+      const received = data.invites.filter((i) => has(i.name)).map((i) => card(i.name, `Invited by ${T.esc(i.by || "—")} · ${when(i.ts)}`,
+        btn(`data-act="accept" data-id="${i.group_id}"`, "Accept", "primary") + btn(`data-act="decline" data-id="${i.group_id}"`, "Decline"))).join("");
+      const sent = data.sent_invites.filter((i) => has(i.name + " " + (person(i.user_id)?.name || ""))).map((i) => { const p = person(i.user_id) || { name: "Someone" };
+        return card(p.name, `invited to <b>${T.esc(i.name)}</b> · not answered yet`, btn(`data-act="cancelinvite" data-id="${i.group_id}" data-u="${i.user_id}"`, "Cancel invite"), T.avatar(p, "sm")); }).join("");
+      html = (received ? head("Received") + received : "") + (sent ? head("Sent") + sent : "")
+        || none(data.invitable.length ? "No invitations yet. Press Send invite to invite someone to a group." : "No invitations waiting for you.");
+    }
     if (chatSection === "requests") {
       const waiting = data.requests.filter((r) => has(r.name + " " + (person(r.user_id)?.name || ""))), mine = data.sent.filter((r) => has(r.name));
       html = (waiting.length ? head("Waiting for your approval") + waiting.map((r) => { const p = person(r.user_id) || { name: "Someone" };
@@ -109,7 +140,7 @@ T.chatView = async (el) => {
   const bubble = (m) => {
     const mine = m.user_id === T.me.user.id, del = !m.deleted && (mine || open.can_manage);
     return `<div class="msg${mine ? " mine" : ""}${m.deleted ? " gone" : ""}"><small><b>${mine ? "You" : T.esc(m.author || "Former member")}</b> · ${T.fmtTime(m.ts.slice(11, 16))}${del ? ` <button type="button" class="msg-del" data-act="delmsg" data-id="${m.id}" title="Delete message" aria-label="Delete message">${T.icon("trash")}</button>` : ""}</small>
-      <div>${m.deleted ? "Message deleted" : `${m.file_name ? `<button type="button" class="msg-file" data-act="file" data-id="${m.id}">${T.icon("clip")}<span>${T.esc(m.file_name)}<em>${T.fmtSize(m.file_size)}</em></span></button>` : ""}${m.text ? `<p>${T.esc(m.text)}</p>` : ""}`}</div></div>`;
+      <div>${m.deleted ? "Message deleted" : `${m.file_name ? `<button type="button" class="msg-file" data-act="file" data-id="${m.id}">${T.icon("clip")}<span>${T.esc(m.file_name)}<em>${T.fmtSize(m.file_size)}</em></span></button>` : ""}${m.text ? `<p>${linkify(m.text)}</p>` : ""}`}</div></div>`;
   };
   const drawMessages = (fresh) => {
     const key = `${open.id}|${open.can_manage}|${open.messages.map((m) => `${m.id}${m.deleted ? "x" : ""}`).join()}`;
@@ -146,7 +177,7 @@ T.chatView = async (el) => {
     d.people.forEach((p) => T.peopleCache.set(p.id, p));
     if (chatId && ![...d.dms, ...d.groups].some((g) => g.id === chatId) && open?.id !== chatId) chatId = null;
     drawSide();
-    if (!chatId) closeChat();
+    if (invite) followInvite(); else if (!chatId) closeChat();
   };
   // one refresh at a time; a request that arrives meanwhile runs right after
   let again = false;
@@ -157,8 +188,44 @@ T.chatView = async (el) => {
   };
   const select = (id) => {
     if (open) chatDrafts.set(open.id, input().value);
-    chatId = id; open = null; drawn = ""; menuOpen = false; drawHead(); $("msgs").replaceChildren(); $("form").hidden = true;
+    chatId = id; open = null; drawn = ""; menuOpen = false; invite = null; drawHead(); $("msgs").replaceChildren(); $("form").hidden = true;
     input().value = chatDrafts.get(id) || ""; fit(); drawSide(); loadMessages();
+  };
+
+  /* ---- a group opened from its link: ask to join, then wait for the team lead or an admin ---- */
+  const drawInvite = () => {
+    const g = invite;
+    const note = { can_join: "You can join this group now.", can_request: g.declined ? "Your request was declined. You can send it again." : "The team lead or an admin has to accept your request before you can read and send messages.",
+      requested: "Waiting for the team lead or an admin to accept your request. The chat opens here as soon as they do." }[g.status];
+    const [action, label, cls] = { can_join: ["invitejoin", "Join group", "primary"], can_request: ["invitejoin", "Request to join", "primary"], requested: ["invitecancel", "Cancel request", ""] }[g.status];
+    const about = `${g.team ? "Team chat" : "Group chat"} · ${g.size} member${g.size === 1 ? "" : "s"}${g.lead ? ` · Led by ${T.esc(g.lead)}` : ""}`;
+    $("head").innerHTML = `<div style="min-width:0"><h3>${T.esc(g.name)}</h3><span class="muted small">${about}</span></div><div class="grow"></div><button type="button" class="btn btn-icon" data-act="close" title="Close chat" aria-label="Close chat">${T.icon("x")}</button>`;
+    $("head").hidden = false; $("form").hidden = true;
+    $("msgs").innerHTML = `<div class="invite"><span class="invite-ico">${T.icon(g.status === "requested" ? "clock" : "users")}</span><h2>${T.esc(g.name)}</h2><div class="muted">${about}</div>
+      ${g.faces.length ? `<div class="avatars">${g.faces.map((f) => T.avatar(f, "sm")).join("")}${g.size > g.faces.length ? `<span class="invite-more">+${g.size - g.faces.length}</span>` : ""}</div>` : ""}
+      <p class="muted small" role="status">${note}</p><button type="button" class="btn ${cls} lg" data-act="${action}">${label}</button></div>`;
+  };
+  // each refresh moves the waiting screen on: accepted opens the chat, declined offers to ask again
+  const followInvite = () => {
+    const g = invite;
+    if (data.groups.some((x) => x.id === g.id && x.member)) {
+      T.toast(g.status === "requested" ? `Your request was accepted — welcome to “${g.name}”` : `You're in “${g.name}”`);
+      chatSection = "groups"; select(g.id); T.chatBadge(); return;
+    }
+    const status = data.invites.some((i) => i.group_id === g.id) ? "can_join" : data.sent.some((r) => r.group_id === g.id) ? "requested" : g.status === "can_join" ? "can_join" : "can_request";
+    if (status === g.status) return;
+    g.declined = g.status === "requested" && status === "can_request";
+    g.status = status; drawInvite();
+  };
+  root.invite = async (token) => {
+    let g;
+    try { g = await api("/link-info", "POST", { token }); } catch (e) { return T.toast(e.message, "err"); }
+    if (!root.isConnected) return;
+    chatSection = "groups";
+    if (g.status === "member") { if (!data) await root.refresh(true); return select(g.id); }
+    if (open) chatDrafts.set(open.id, input().value);
+    chatId = null; open = null; drawn = ""; menuOpen = false; invite = { ...g, token };
+    input().value = ""; drawSide(); drawInvite();
   };
 
   /* ---- dialogs ---- */
@@ -182,6 +249,25 @@ T.chatView = async (el) => {
     if (!f) return;
     const r = await act(() => api("/groups", "POST", f), "Group created");
     if (r) { chatSection = "groups"; await loadData(); select(r.id); }
+  };
+  // pick a group, tick the people, send: they answer under Invitations on their own screen
+  const sendInvite = async () => {
+    if (!data.invitable.length) return T.toast("Create a group first, under My groups", "err");
+    const choices = (gid) => {
+      const g = data.invitable.find((x) => x.id === gid), taken = new Set([...g.member_ids, ...data.sent_invites.filter((i) => i.group_id === gid).map((i) => i.user_id)]);
+      return data.people.filter((p) => !taken.has(p.id) && p.id !== T.me.user.id).map((p) => `<label class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.jobRole(p))}${p.designation ? " · " + T.esc(p.designation) : ""}</small></span><input type="checkbox" name="members[]" value="${p.id}"></label>`).join("")
+        || '<div class="muted small">Everyone is already in this group or invited to it.</div>';
+    };
+    const first = data.invitable.find((g) => g.id === chatId) || data.invitable[0];
+    const f = await T.modal({ title: "Send invitation", submit: "Send invitation", body: `<div class="form-grid">
+      <div class="field full"><label>Group</label><select class="input" name="group_id">${data.invitable.map((g) => `<option value="${g.id}"${g.id === first.id ? " selected" : ""}>${T.esc(g.name)}</option>`).join("")}</select></div>
+      <div class="field full"><label>People to invite</label><div class="chat-picks" data-people>${choices(first.id)}</div></div></div>`,
+      onOpen: (o) => (o.querySelector("[name=group_id]").onchange = (e) => (o.querySelector("[data-people]").innerHTML = choices(Number(e.target.value)))) });
+    if (!f) return;
+    const ids = f.members || [];
+    if (!ids.length) return T.toast("Tick at least one person", "err");
+    await act(async () => { for (const user_id of ids) await api(`/groups/${f.group_id}/invites`, "POST", { user_id }); }, ids.length === 1 ? "Invitation sent" : `${ids.length} invitations sent`);
+    await root.refresh(true);
   };
   const members = () => {
     let ov;
@@ -219,7 +305,7 @@ T.chatView = async (el) => {
     const gid = open.id, link = (t) => `${location.origin}/?chat=${t}`;
     const r = await act(() => api(`/groups/${gid}/link`));
     if (!r) return;
-    T.modal({ title: `Share link · ${open.name}`, submit: "", body: `<p class="muted small" style="margin-bottom:10px">Anyone with a Teamo account can open this link, sign in and join the group. People who were removed send a join request instead.</p>
+    T.modal({ title: `Share link · ${open.name}`, submit: "", body: `<p class="muted small" style="margin-bottom:10px">Send this link to people with a Teamo account. Opening it shows the group and a <b>Request to join</b> button; the team lead or an admin approves each request.</p>
       <div class="row" style="gap:8px"><input class="input" data-url readonly value="${T.esc(link(r.token))}"><button type="button" class="btn primary" data-copy>Copy</button></div>
       <button type="button" class="btn btn-sm mt" data-reset>Reset link (the old one stops working)</button>`, onOpen: (o) => {
       const url = o.querySelector("[data-url]");
@@ -238,7 +324,7 @@ T.chatView = async (el) => {
   // leaves the conversation without leaving the group; what was typed is kept for next time
   const close = () => {
     if (open) chatDrafts.set(open.id, input().value);
-    chatId = null; input().value = ""; fit(); closeChat(); drawSide();
+    chatId = null; invite = null; input().value = ""; fit(); closeChat(); drawSide();
   };
   // a click anywhere else, or Escape, shuts the menu; the listeners go away with the page
   const away = new AbortController();
@@ -259,8 +345,15 @@ T.chatView = async (el) => {
     const done = async (fn, ok) => { a.disabled = true; await act(fn, ok); await root.refresh(true); T.chatBadge(); a.disabled = false; };
     if (kind === "menu") setMenu(!menuOpen);
     else if (kind === "close") close();
+    else if (kind === "invitejoin") { a.disabled = true; const r = await act(() => api("/join", "POST", { token: invite.token }));
+      if (!r) { a.disabled = false; return; }
+      if (r.status === "requested") { invite.status = "requested"; invite.declined = false; drawInvite(); T.toast("Request sent"); }
+      await root.refresh(true); }
+    else if (kind === "invitecancel") { a.disabled = true; if (await act(() => api(`/groups/${invite.id}/requests`, "DELETE"), "Request cancelled")) { invite.status = "can_request"; drawInvite(); await root.refresh(true); } else a.disabled = false; }
     else if (kind === "newdm") newDm();
     else if (kind === "newgroup") newGroup();
+    else if (kind === "sendinvite") sendInvite();
+    else if (kind === "cancelinvite") done(() => api(`/groups/${id}/invites/${u}`, "DELETE"), "Invitation cancelled");
     else if (kind === "members") members();
     else if (kind === "share") share();
     else if (kind === "attach") $("file").click();
@@ -322,8 +415,9 @@ T.chatView = async (el) => {
   // the live nudge delivers messages straight away; this slower check covers a missed one
   chatTimer = setInterval(() => {
     if (!root.isConnected) return clearInterval(chatTimer);
-    if (!document.hidden) root.refresh(++ticks % 3 === 0);
+    if (!document.hidden) root.refresh(++ticks % 3 === 0 || !!invite); // while waiting for approval, check every time
   }, 5000);
   closeChat();
   await root.refresh(true);
+  if (pendingInvite && root.isConnected) { const token = pendingInvite; pendingInvite = null; await root.invite(token); }
 };

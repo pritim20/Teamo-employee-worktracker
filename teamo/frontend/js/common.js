@@ -592,7 +592,8 @@ T.boot = async (expected, start) => {
     T.syncClock(me.server_time); T.timezone = me.timezone;
     if (expected === "employee" ? me.user.role !== "employee" : me.user.role === "employee") { location.href = T.loginUrl(expected === "employee" ? "employee" : "admin"); return; }
     T.me = me;
-    await T.joinPendingChat?.(); // before the first page is drawn, so a group link lands straight on the chat
+    try { localStorage.setItem("teamo-panel", expected === "employee" ? "employee" : "admin"); } catch (e) {}
+    T.takePendingInvite?.(); // before the first page is drawn, so a group link lands straight on the chat page
     start(me);
   } catch (e) { location.href = T.loginUrl(expected === "employee" ? "employee" : "admin"); }
 };

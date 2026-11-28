@@ -38,9 +38,10 @@ const invite = new URLSearchParams(location.search).get("chat");
 if (invite) {
   try { localStorage.setItem("teamo-chat-invite", JSON.stringify({ token: invite, at: Date.now() })); } catch (e) {}
   history.replaceState(null, "", "/");
-  document.getElementById("sub").textContent = "Sign in to join the group chat";
+  document.getElementById("sub").textContent = "Sign in to view the group invitation";
   (async () => {
-    for (const portal of ["employee", "admin"]) {
+    let last; try { last = localStorage.getItem("teamo-panel"); } catch (e) {}
+    for (const portal of last === "admin" ? ["admin", "employee"] : ["employee", "admin"]) {
       const r = await fetch("/api/me", { headers: { "X-Portal": portal } }).catch(() => null);
       if (r?.ok) { location.href = "/" + portal; return; }
     }

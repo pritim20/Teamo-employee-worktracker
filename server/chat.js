@@ -6,8 +6,9 @@
 //  - manage a group (add, invite, remove, approve requests, share/reset link, rename, delete):
 //    the linked team's lead, the person who created it (while still in it) and admins
 //  - create groups: team leads and admins
-//  - join a group: through its link, by accepting an invitation, or by asking and being approved.
-//    Someone who was removed can't walk back in with the link; the link files a request instead.
+//  - join a group: by accepting an invitation, or by asking and being approved. The group link only
+//    shows what the group is and lets the person send that request (an invited person, or someone who
+//    manages the group, joins straight away).
 // Chat writes use pool.query on purpose: execute() would make every open dashboard reload on each
 // message. chatPing() nudges only the chat screens and the unread badge.
 const crypto = require("crypto");
@@ -77,12 +78,13 @@ module.exports = function mount(app) {
   app.get("/api/chat", signedIn, async (req, res) => {
     await ensureTeamRooms();
     const me = req.user.id;
-    const [all, create, people, invites, requests] = await Promise.all([
+    const [all, create, people, invites, requests, outgoing] = await Promise.all([
       q(`SELECT x.*, l.text last_text, l.ts last_ts, l.id last_id, l.file_name last_file, l.deleted last_deleted, u.name last_author,
           (SELECT COUNT(*)::int FROM chat_messages c WHERE x.member AND c.group_id=x.id AND c.id>x.last_read AND c.user_id<>$1 AND c.deleted=0) AS unread,
           EXISTS(SELECT 1 FROM chat_requests r WHERE r.group_id=x.id AND r.user_id=$1) AS requested,
           EXISTS(SELECT 1 FROM chat_invites i WHERE i.group_id=x.id AND i.user_id=$1) AS invited,
-          (SELECT m.user_id FROM chat_members m WHERE x.kind='dm' AND m.group_id=x.id AND m.user_id<>$1 LIMIT 1) AS peer
+          (SELECT m.user_id FROM chat_members m WHERE x.kind='dm' AND m.group_id=x.id AND m.user_id<>$1 LIMIT 1) AS peer,
+          ARRAY(SELECT m.user_id FROM chat_members m WHERE x.kind='group' AND m.group_id=x.id AND m.removed=0) AS member_ids
         FROM (${GROUP}) x LEFT JOIN LATERAL (SELECT * FROM chat_messages WHERE group_id=x.id ORDER BY id DESC LIMIT 1) l ON true
         LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC NULLS LAST, x.name`, [me]),
       canCreate(req),
@@ -91,6 +93,8 @@ module.exports = function mount(app) {
           LEFT JOIN teams t ON t.id=g.team_id LEFT JOIN users u ON u.id=i.invited_by WHERE i.user_id=$1 ORDER BY i.ts DESC`, [me]),
       q(`SELECT r.group_id, r.user_id, r.ts, COALESCE(t.name,g.name) AS name FROM chat_requests r JOIN chat_groups g ON g.id=r.group_id LEFT JOIN teams t ON t.id=g.team_id
           JOIN users u ON u.id=r.user_id AND u.active=1 WHERE ${MANAGED} ORDER BY r.ts`, [me, isAdmin(req)]),
+      q(`SELECT i.group_id, i.user_id, i.ts, COALESCE(t.name,g.name) AS name FROM chat_invites i JOIN chat_groups g ON g.id=i.group_id LEFT JOIN teams t ON t.id=g.team_id
+          JOIN users u ON u.id=i.user_id AND u.active=1 WHERE ${MANAGED} ORDER BY i.ts DESC`, [me, isAdmin(req)]),
     ]);
     const byId = new Map(people.map((p) => [p.id, p]));
     const item = (g) => ({
@@ -101,6 +105,8 @@ module.exports = function mount(app) {
     const groups = all.filter((g) => g.kind === "group");
     res.json({
       can_create: create, people, invites,
+      // groups the viewer may invite people into, and the invitations still unanswered there
+      invitable: all.filter((g) => g.kind === "group" && canManage(req, g)).map((g) => ({ id: g.id, name: g.name, member_ids: g.member_ids })), sent_invites: outgoing,
       // an empty direct chat shows only to whoever opened it
       dms: all.filter((g) => g.kind === "dm" && g.member && (g.last_id || g.created_by === me)).map(item),
       groups: groups.filter((g) => canSee(req, g)).map(item),
@@ -324,13 +330,34 @@ module.exports = function mount(app) {
     res.json({ token });
   });
 
-  app.post("/api/chat/join", signedIn, async (req, res) => {
+  // what the link leads to, as seen by the person who opened it
+  async function fromLink(req, res) {
     const token = String(req.body.token || "");
-    const g = token && await row("SELECT g.id, COALESCE(t.name,g.name) AS name FROM chat_groups g LEFT JOIN teams t ON t.id=g.team_id WHERE g.invite_token=? AND g.kind='group'", [token]);
-    if (!g) return res.status(404).json({ error: "This group link is no longer valid" });
-    const m = await row("SELECT removed FROM chat_members WHERE group_id=? AND user_id=?", [g.id, req.user.id]);
-    if (m && m.removed) { await fileRequest(g.id, req.user.id); await ping(); return res.json({ ok: true, id: g.id, name: g.name, requested: true }); }
-    if (!m) { await addMember(g.id, req.user.id); await audit(req, "CHAT_JOIN", `Joined chat ${g.name} by link`); await ping(); }
-    res.json({ ok: true, id: g.id, name: g.name });
+    const found = token && await row("SELECT id FROM chat_groups WHERE invite_token=? AND kind='group'", [token]);
+    if (!found) { res.status(404).json({ error: "This group link is no longer valid" }); return null; }
+    const g = await findGroup(req, found.id);
+    const open = await row("SELECT EXISTS(SELECT 1 FROM chat_invites WHERE group_id=? AND user_id=?) AS invited, EXISTS(SELECT 1 FROM chat_requests WHERE group_id=? AND user_id=?) AS requested", [g.id, req.user.id, g.id, req.user.id]);
+    const direct = open.invited || canManage(req, g);
+    return { g, direct, status: g.member ? "member" : direct ? "can_join" : open.requested ? "requested" : "can_request" };
+  }
+
+  // the preview shown before joining: name, size, lead and a few faces, never the messages
+  app.post("/api/chat/link-info", signedIn, async (req, res) => {
+    const found = await fromLink(req, res);
+    if (!found) return;
+    const { g, status } = found;
+    const faces = await q("SELECT u.id,u.name,u.color,u.photo, COALESCE(u.id=$2::int,false) is_lead FROM chat_members m JOIN users u ON u.id=m.user_id AND u.active=1 WHERE m.group_id=$1 AND m.removed=0 ORDER BY COALESCE(u.id=$2::int,false) DESC, u.name LIMIT 6", [g.id, g.lead_id]);
+    res.json({ id: g.id, name: g.name, team: !!g.team_id, size: g.size, status, lead: faces.find((f) => f.is_lead)?.name || null, faces });
+  });
+
+  app.post("/api/chat/join", signedIn, async (req, res) => {
+    const found = await fromLink(req, res);
+    if (!found) return;
+    const { g, direct, status } = found;
+    if (status === "member") return res.json({ ok: true, id: g.id, name: g.name, status });
+    if (direct) { await addMember(g.id, req.user.id); await audit(req, "CHAT_JOIN", `Joined chat ${g.name} by link`); }
+    else { await fileRequest(g.id, req.user.id); await audit(req, "CHAT_REQUEST", `Asked to join chat ${g.name} by link`); }
+    await ping();
+    res.json({ ok: true, id: g.id, name: g.name, status: direct ? "joined" : "requested" });
   });
 };
