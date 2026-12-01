@@ -122,10 +122,10 @@ T.directoryView = async (el) => {
     return people.filter((p) => (!dirState.role || roleLabel(p) === dirState.role)
       && (!q || [p.name, p.designation, p.email, p.teams.join(" "), p.projects.map((x) => x.name).join(" ")].join(" ").toLowerCase().includes(q)));
   };
-  // names only in the admin table; the employee directory keeps the pictures
-  const boss = (p) => (!p.reports_to ? '<span class="muted">—</span>' : admin ? `<span class="bold" data-person="${p.reports_to.id}">${T.esc(p.reports_to.name)}</span>` : chip(p.reports_to, ""));
+  // names only in the table; the picture is on the card that opens when a person is clicked
+  const boss = (p) => (!p.reports_to ? '<span class="muted">—</span>' : `<span class="bold" data-person="${p.reports_to.id}">${T.esc(p.reports_to.name)}</span>`);
   const table = (list) => list.length ? `<div class="card"><div class="table-wrap"><table class="dtable"><thead><tr><th>Employee</th>${admin ? "<th>Email</th>" : ""}<th>Team</th><th>Reports to</th><th>Role</th><th>Status</th><th>Projects</th>${admin ? "<th>Account</th>" : ""}${canEdit ? "<th></th>" : ""}</tr></thead><tbody data-fit="people">
-    ${list.map((p) => `<tr class="frow" data-person="${p.id}" tabindex="0" title="Click to open profile"><td>${admin ? `<span class="bold">${T.esc(p.name)}</span>` : T.person(p)}</td>${admin ? `<td class="muted">${T.esc(p.email || "—")}</td>` : ""}<td>${T.esc(p.teams.join(", ") || "—")}</td>
+    ${list.map((p) => `<tr class="frow" data-person="${p.id}" tabindex="0" title="Click to open profile"><td><span class="bold">${T.esc(p.name)}</span></td>${admin ? `<td class="muted">${T.esc(p.email || "—")}</td>` : ""}<td>${T.esc(p.teams.join(", ") || "—")}</td>
       <td data-stop>${boss(p)}</td><td>${roleBadge(p)}</td><td>${T.statusBadge(p.live_status)}</td><td><div class="pills">${p.projects.length ? projectChips(p.projects, 2) : '<span class="muted small">—</span>'}</div></td>
       ${admin ? `<td>${T.badge(p.active ? "Active" : "Inactive")}</td>` : ""}${canEdit ? `<td data-stop><div class="actions"><button class="btn btn-ghost" data-e="${p.id}" title="Edit">${T.icon("edit")}</button><button class="btn btn-ghost del" data-d="${p.id}" title="Delete">${T.icon("trash")}</button></div></td>` : ""}</tr>`).join("")}</tbody></table></div></div>`
     : `<div class="card empty">Nobody matches your search</div>`;

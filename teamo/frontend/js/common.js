@@ -345,33 +345,38 @@ T.projectView = async (el, me) => {
   el.innerHTML = `<div class="fitpage pview"><div class="card pdropcard"><div class="card-h"><div id="ptitle" class="pcrumb"></div><div id="pactions" class="row" style="gap:8px"></div></div>
     <label class="dropzone" id="pdrop">${T.icon("upload")}<b id="pdropt"></b><span class="muted small">Images, videos, documents, archives — anything</span>
       <input type="file" id="pfile" multiple hidden></label><div id="pup"></div></div>
-    <div class="pbelow"><div id="pfolders"></div>
-    <div class="card"><div class="card-h"><h3 id="plisth"></h3>
+    <div class="pbelow"><div class="card"><div class="card-h"><h3 id="plisth"></h3>
       <div class="search">${T.icon("search")}<input class="input" id="pq" placeholder="Search files"></div></div><div id="plist"></div></div></div></div>`;
   const mayChange = (f) => me.role !== "employee" || f.created_by === me.id;
   const folderBtns = (f) => (mayChange(f) ? `<button type="button" class="btn btn-icon" data-frename="${f.id}" title="Rename folder" aria-label="Rename folder">${T.icon("edit")}</button><button type="button" class="btn btn-icon del" data-fdel="${f.id}" title="Delete folder" aria-label="Delete folder">${T.icon("trash")}</button>` : "");
+  const folderTile = (f, inside, buttons) => `<div class="pfolder" data-fopen="${f.id}" tabindex="0" title="Open folder"><span class="pfico">${T.icon("folder")}</span><span class="pfname"><b>${T.esc(f.name)}</b><small>${inside.length} file${inside.length === 1 ? "" : "s"}${inside.length ? " · " + T.fmtSize(inside.reduce((n, x) => n + Number(x.size || 0), 0)) : ""}${f.creator ? " · " + T.esc(f.creator) : ""}</small></span><span class="pfbtns">${buttons}</span></div>`;
+  // The page lists folders only; files are seen inside one (or in search results). Files uploaded before folders
+  // were required have none: they are gathered under "Unsorted files" (id 0) for as long as any are left.
   const draw = () => {
     const list = projectFiles, folders = projectFolders, q = el.querySelector("#pq").value.trim().toLowerCase();
-    const folder = folders.find((f) => f.id === projectFolder);
-    if (!folder) projectFolder = null; // deleted meanwhile
+    const unsorted = list.filter((f) => !f.folder_id);
+    const folder = projectFolder === 0 ? (unsorted.length ? { id: 0, name: "Unsorted files" } : null) : folders.find((f) => f.id === projectFolder);
+    if (!folder) projectFolder = null; // deleted or emptied meanwhile
     el.querySelector("#ptitle").innerHTML = folder ? `<button type="button" class="btn btn-sm" data-fopen="">← All folders</button><h3>${T.icon("folder")}${T.esc(folder.name)}</h3>` : "<h3>Project data</h3>";
-    el.querySelector("#pactions").innerHTML = folder ? folderBtns(folder) : `<button type="button" class="btn primary" data-fnew>${T.icon("plus")}New folder</button>`;
-    el.querySelector("#pdropt").textContent = folder ? `Drop files here or click to upload into “${folder.name}”` : "Drop files here or click to choose";
-    el.querySelector("#pfolders").innerHTML = folder ? "" : `<div class="card"><div class="card-h"><h3>Project folders</h3><span class="hint">${folders.length}</span></div>
-      ${folders.length ? `<div class="pgrid" data-fit="folders">${folders.map((f) => { const inside = list.filter((x) => x.folder_id === f.id);
-        return `<div class="pfolder" data-fopen="${f.id}" tabindex="0" title="Open folder"><span class="pfico">${T.icon("folder")}</span><span class="pfname"><b>${T.esc(f.name)}</b><small>${inside.length} file${inside.length === 1 ? "" : "s"}${inside.length ? " · " + T.fmtSize(inside.reduce((n, x) => n + Number(x.size || 0), 0)) : ""} · ${T.esc(f.creator || "")}</small></span><span class="pfbtns">${folderBtns(f)}</span></div>`; }).join("")}</div>`
-        : '<div class="empty">No folders yet — press New folder to make one</div>'}</div>`;
+    el.querySelector("#pactions").innerHTML = folder ? (folder.id ? folderBtns(folder) : "") : `<button type="button" class="btn primary" data-fnew>${T.icon("plus")}New folder</button>`;
+    el.querySelector("#pdropt").textContent = "Drop files here or click to upload";
+    el.querySelector("#plisth").textContent = folder ? "Files in this folder" : q ? "Search results" : "Project folders";
+    if (!folder && !q) {
+      const tiles = folders.map((f) => folderTile(f, list.filter((x) => x.folder_id === f.id), folderBtns(f)));
+      if (unsorted.length) tiles.push(folderTile({ id: 0, name: "Unsorted files" }, unsorted, ""));
+      el.querySelector("#plist").innerHTML = tiles.length ? `<div class="pgrid" data-fit="folders">${tiles.join("")}</div>` : '<div class="empty">No folders yet — press New folder to make one</div>';
+      return;
+    }
     // a search at the top level looks through every folder
-    const here = folder ? list.filter((f) => f.folder_id === folder.id) : q ? list : list.filter((f) => !f.folder_id);
+    const here = folder ? list.filter((f) => (f.folder_id || 0) === folder.id) : list;
     const shown = here.filter((f) => !q || (f.name + " " + f.uploader).toLowerCase().includes(q));
-    const where = (f) => (!folder && f.folder_id ? `<span class="pill">${T.esc(folders.find((x) => x.id === f.folder_id)?.name || "")}</span>` : "");
-    el.querySelector("#plisth").textContent = folder ? "Files in this folder" : q ? "Search results" : "Files outside folders";
-    el.querySelector("#plist").innerHTML = shown.length ? `<div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Uploaded by</th><th>Date</th><th></th></tr></thead><tbody data-fit="files-${projectFolder || 0}">${shown.map((f) => `<tr class="frow" data-open="${f.id}" tabindex="0" title="Click to view">
+    const where = (f) => (folder ? "" : `<span class="pill">${T.esc(folders.find((x) => x.id === f.folder_id)?.name || "Unsorted files")}</span>`);
+    el.querySelector("#plist").innerHTML = shown.length ? `<div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Uploaded by</th><th>Date</th><th></th></tr></thead><tbody data-fit="files-${projectFolder ?? "all"}">${shown.map((f) => `<tr class="frow" data-open="${f.id}" tabindex="0" title="Click to view">
       <td><span class="row" style="gap:10px">${T.icon(fileIcon(f))}<b style="word-break:break-all">${T.esc(f.name)}</b>${where(f)}</span></td>
       <td>${T.fmtSize(f.size)}</td><td>${T.esc(f.uploader)}</td><td>${T.esc((f.ts || "").slice(0, 16))}</td>
       <td style="white-space:nowrap"><button class="btn btn-sm" data-dl="${f.id}">${T.icon("download")}Download</button>
       ${me.role !== "employee" || f.uploaded_by === me.id ? `<button class="btn btn-icon del" data-rm="${f.id}" title="Delete" aria-label="Delete">${T.icon("trash")}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty">${q ? "No files match your search" : folder ? "This folder is empty — upload the first file above" : list.length ? "Every file is inside a folder" : "No files yet — upload the first one"}</div>`;
+      : `<div class="empty">${q ? "No files match your search" : "This folder is empty — upload the first file above"}</div>`;
   };
   const refresh = async () => { await loadProject(); draw(); };
   const act = async (fn, ok) => { try { const r = await fn(); await refresh(); if (ok) T.toast(ok); return r; } catch (e) { T.toast(e.message, "err"); } };
@@ -402,12 +407,36 @@ T.projectView = async (el, me) => {
       line.hidden = true; // off the screen at once
       await act(() => T.api(`/api/project-files/${f.id}`, { method: "DELETE" }), "File deleted");
       line.hidden = false; // the redraw has removed it, or the delete failed and it is still there
-    } else if (hit("fopen")) open(Number(hit("fopen").dataset.fopen) || null);
+    } else if (hit("fopen")) { const id = hit("fopen").dataset.fopen; open(id === "" ? null : Number(id)); }
     else if (hit("open")) T.openProjectFile(projectFiles.find((x) => x.id == hit("open").dataset.open));
   };
   el.onkeydown = (e) => { if (e.key === "Enter" && e.target.matches("[data-open],.pfolder")) e.target.click(); };
+  // every upload asks which folder it goes in (the open one is picked already), or makes a new folder for it
+  const askFolder = async (files) => {
+    await loadProject();
+    const folders = projectFolders, open = folders.some((f) => f.id === projectFolder) ? projectFolder : "";
+    const names = files.length === 1 ? `“${files[0].name}”` : `${files.length} files`;
+    const options = [["", "— Choose a folder —"], ...folders.map((f) => [f.id, f.name]), ["new", "+ New folder"]];
+    const f = await T.modal({ title: "Upload to folder", submit: "Upload", body: `<p class="muted small" style="margin-bottom:12px;word-break:break-all">Which folder should ${T.esc(names)} go in?</p>
+      <div class="form-grid">${folders.length ? T.select("Folder", "folder", options, open, "full") : '<input type="hidden" name="folder" value="new">'}
+      <div class="field full" id="newfolder"><label>New folder name</label><input class="input" name="name" maxlength="80"></div></div>`,
+      onOpen: (ov) => {
+        const sel = ov.querySelector("select"), box = ov.querySelector("#newfolder"), name = box.querySelector("input");
+        const sync = () => { const make = !sel || sel.value === "new"; box.hidden = !make; name.required = make; };
+        if (sel) { sel.required = true; sel.onchange = sync; }
+        sync();
+      } });
+    if (!f) return null;
+    if (f.folder !== "new") return Number(f.folder) || null;
+    const made = await T.api("/api/project-folders", { method: "POST", body: { name: f.name } });
+    await refresh();
+    return made.id;
+  };
   const upload = async (files) => {
-    const target = projectFolder; // stays the same even if another folder is opened while uploading
+    if (!files.length) return;
+    let target;
+    try { target = await askFolder(files); } catch (e) { return T.toast(e.message, "err"); }
+    if (!target) return;
     for (const f of files) {
       const row = document.createElement("div");
       row.className = "uprow";

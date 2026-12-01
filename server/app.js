@@ -1278,7 +1278,8 @@ app.post("/api/project-files/sign", requireLogin(), async (req, res) => {
 app.post("/api/project-files", requireLogin(), async (req, res) => {
   const b = req.body || {}, name = String(b.name || "").trim().slice(0, 200), key = String(b.key || ""), folder = Number(b.folder_id) || null;
   if (!name || !/^\d+-[0-9a-f]{8}-[A-Za-z0-9._-]+$/.test(key)) return res.status(400).json({ error: "Invalid upload" });
-  if (folder && !(await row("SELECT id FROM project_folders WHERE id=?", [folder]))) return res.status(400).json({ error: "That folder no longer exists" });
+  if (!folder) return res.status(400).json({ error: "Choose a folder for this file" });
+  if (!(await row("SELECT id FROM project_folders WHERE id=?", [folder]))) return res.status(400).json({ error: "That folder no longer exists" });
   if (!(await projectFileExists(key))) return res.status(400).json({ error: "The file did not finish uploading" });
   const r = await row(
     "INSERT INTO project_files(name,stored,size,mime,uploaded_by,uploader,ts,folder_id) VALUES(?,?,?,?,?,?,?,?) RETURNING id",

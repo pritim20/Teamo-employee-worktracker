@@ -631,11 +631,10 @@ img.avatar{object-fit:cover;background:var(--surface-2)}
 .fitpage.prof .card.hero{padding:10px 20px}.prof .profile-head h2{font-size:19px}.prof .mt{margin-top:12px}
 .prof .kv{grid-template-columns:100px minmax(0,1fr);gap:5px 12px;font-size:13px}.prof .kv dd{word-break:break-word}
 .prof .form-grid{gap:10px}.prof .input{padding-top:8px;padding-bottom:8px;min-height:0}.prof .btn.mt{padding-top:8px;padding-bottom:8px}
-/* project data: folders and files side by side */
+/* project data */
 .pview .dropzone{flex-direction:row;justify-content:center;flex-wrap:wrap;gap:10px;padding:12px 16px}.pview .dropzone svg.i{width:22px;height:22px}
 .pbelow{display:grid;gap:12px;margin-top:12px;align-items:start}.pbelow>*{min-width:0}
 .pbelow>.card .card-h{flex-wrap:wrap}.pview table{min-width:0}.pview td{overflow-wrap:anywhere}.pview td .btn{white-space:nowrap}
-@media (min-width:1100px){.pbelow:has(#pfolders>*){grid-template-columns:300px minmax(0,1fr)}.pbelow .pgrid{grid-template-columns:1fr;gap:8px}.pbelow .pfolder{padding:8px 10px}}
 /* organization */
 .content:has(#otabs) .toolbar{margin-bottom:10px}
 .content:has(#otabs) .ochart{overflow:hidden;padding-bottom:6px}
@@ -649,3 +648,4 @@ img.avatar{object-fit:cover;background:var(--surface-2)}
   .dash .li{padding:5px 0}.dash .card{padding-top:10px;padding-bottom:10px}.dash .card-h{margin-bottom:6px}.dash .hero{padding-top:9px;padding-bottom:9px}.dash,.dash .grid{gap:10px}.dash .ring{width:92px;height:92px}.dash .donut,.dash .donut svg{width:96px;height:96px}
 }
 .dash .card-h h3,.dash .card-h .hint{white-space:nowrap}
+#newfolder[hidden]{display:none}
