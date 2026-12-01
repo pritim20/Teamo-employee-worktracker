@@ -52,4 +52,11 @@ async function execute(sql, args = []) {
   return wantsId ? (r.rows[0] ? r.rows[0].id : null) : null;
 }
 
-module.exports = { pool, rows, row, execute };
+// Several statements sent to the database in one trip. Postgres runs them as a single transaction, so either
+// all of them happen or none. No placeholders here: only put checked numbers into the SQL.
+async function batch(statements) {
+  const r = await pool.query(statements.join(";\n"));
+  return Array.isArray(r) ? r : [r];
+}
+
+module.exports = { pool, rows, row, execute, batch };

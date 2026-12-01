@@ -311,3 +311,14 @@ CREATE TABLE IF NOT EXISTS chat_requests(
 );
 ALTER TABLE chat_invites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat_requests ENABLE ROW LEVEL SECURITY;
+
+-- Project folders: files can be grouped into folders (folder_id NULL = not in a folder).
+CREATE TABLE IF NOT EXISTS project_folders(
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_by INTEGER,
+  creator TEXT DEFAULT '',
+  ts TEXT NOT NULL
+);
+ALTER TABLE project_files ADD COLUMN IF NOT EXISTS folder_id INTEGER;
+ALTER TABLE project_folders ENABLE ROW LEVEL SECURITY;

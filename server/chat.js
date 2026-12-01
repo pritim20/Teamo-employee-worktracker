@@ -23,7 +23,7 @@ module.exports = function mount(app) {
   const q = async (sql, args) => (await pool.query(sql, args)).rows;
   const ping = () => chatPing().catch(() => {}); // a missed nudge only means waiting for the next poll
   const isAdmin = (req) => req.user.role === "admin" || req.perms.includes("teams.manage");
-  const canCreate = async (req) => isAdmin(req) || req.user.job_role === "Team Lead" || !!(await row("SELECT 1 x FROM teams WHERE lead_id=? LIMIT 1", [req.user.id]));
+  const canCreate = async (req) => isAdmin(req) || !!(await row("SELECT 1 x FROM teams WHERE lead_id=? LIMIT 1", [req.user.id]));
   const activeUser = (uid) => row("SELECT id,name FROM users WHERE id=? AND approval='approved' AND active=1", [Number(uid) || 0]);
   const fileKey = (gid) => new RegExp(`^chat/${gid}/\\d+-[0-9a-f]{8}-[A-Za-z0-9._-]+$`);
 
@@ -88,7 +88,7 @@ module.exports = function mount(app) {
         FROM (${GROUP}) x LEFT JOIN LATERAL (SELECT * FROM chat_messages WHERE group_id=x.id ORDER BY id DESC LIMIT 1) l ON true
         LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC NULLS LAST, x.name`, [me]),
       canCreate(req),
-      q("SELECT id,name,color,photo,job_role,designation,status, EXISTS(SELECT 1 FROM teams WHERE lead_id=users.id) is_lead FROM users WHERE approval='approved' AND active=1 ORDER BY name"),
+      q("SELECT id,name,color,photo,role,designation,status, EXISTS(SELECT 1 FROM teams WHERE lead_id=users.id) is_lead FROM users WHERE approval='approved' AND active=1 ORDER BY name"),
       q(`SELECT i.group_id, COALESCE(t.name,g.name) AS name, u.name AS by, i.ts FROM chat_invites i JOIN chat_groups g ON g.id=i.group_id
           LEFT JOIN teams t ON t.id=g.team_id LEFT JOIN users u ON u.id=i.invited_by WHERE i.user_id=$1 ORDER BY i.ts DESC`, [me]),
       q(`SELECT r.group_id, r.user_id, r.ts, COALESCE(t.name,g.name) AS name FROM chat_requests r JOIN chat_groups g ON g.id=r.group_id LEFT JOIN teams t ON t.id=g.team_id
@@ -141,7 +141,7 @@ module.exports = function mount(app) {
   app.get("/api/chat/groups/:id", signedIn, withGroup(false), async (req, res) => {
     const g = req.group, manage = canManage(req, g), dm = g.kind === "dm";
     const [members, messages, invited] = await Promise.all([
-      q("SELECT u.id,u.name,u.color,u.photo,u.job_role,u.designation,u.status,u.active, COALESCE(u.id=$2::int,false) is_lead FROM chat_members m JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 AND m.removed=0 AND (u.active=1 OR $3::boolean) ORDER BY u.name", [g.id, g.lead_id, dm]),
+      q("SELECT u.id,u.name,u.color,u.photo,u.role,u.designation,u.status,u.active, COALESCE(u.id=$2::int,false) is_lead FROM chat_members m JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 AND m.removed=0 AND (u.active=1 OR $3::boolean) ORDER BY u.name", [g.id, g.lead_id, dm]),
       q(`SELECT * FROM (SELECT c.id,c.user_id,c.text,c.ts,c.file_name,c.file_size,c.file_mime,c.deleted,u.name author FROM chat_messages c LEFT JOIN users u ON u.id=c.user_id
           WHERE c.group_id=$1 ORDER BY c.id DESC LIMIT 200) x ORDER BY id`, [g.id]),
       manage ? q("SELECT u.id,u.name FROM chat_invites i JOIN users u ON u.id=i.user_id WHERE i.group_id=$1 ORDER BY u.name", [g.id]) : [],

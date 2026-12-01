@@ -56,6 +56,7 @@ const P = {
   briefcase: "M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zM16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16",
   lock: "M19 11H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2zM7 11V7a5 5 0 0 1 10 0v4",
   dots: "M12 5v.01M12 12v.01M12 19v.01",
+  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0",
   clip: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
   mail: "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2zM22 6l-10 7L2 6",
   zap: "M13 2L3 14h9l-1 8 10-12h-9l1-8z",
@@ -275,8 +276,8 @@ document.addEventListener("click", async (e) => {
   try { await T.api(`/api/task-attachments/${b.dataset.rmatt}`, { method: "DELETE" }); b.closest("span.row").remove(); T.toast("Attachment removed"); } catch (er) { T.toast(er.message, "err"); }
 });
 /* ---------------- Project files (same page in both panels) ---------------- */
-// the role people see: team leads (chosen on the account, or leading a team) and engineers; panel access is separate
-T.jobRole = (p) => (p.job_role === "Team Lead" || p.is_lead ? "Team Lead" : "Engineer");
+// the role people see is the account's role, which also decides the panel that opens at sign-in
+T.roleName = (p) => (p.role === "admin" ? "Admin" : p.role === "manager" ? "Manager" : "Employee");
 T.fmtSize = (n) => { n = Number(n) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return `${i ? n.toFixed(n >= 100 ? 0 : 1) : n} ${u[i]}`; };
 // Bytes go browser -> Supabase Storage with a one-time signed URL (the function only signs + records),
 // so file size isn't limited by Netlify. XHR rather than fetch so the progress bar is real.
@@ -329,40 +330,84 @@ T.openProjectFile = async (f) => {
       : `<iframe src="${u}" title="${T.esc(f.name)}"></iframe>`;
   } catch (e) { box.innerHTML = `<div class="empty">${T.esc(e.message)}</div>`; }
 };
+let projectFolder = null; // the folder that is open (null = the top level); kept across live updates
+// Shared by every redraw of the page, so what is on screen and what a click looks up are always the same list.
+let projectFiles = [], projectFolders = [], projectAsked = 0;
+const loadProject = async () => {
+  const n = ++projectAsked;
+  const [files, folders] = await Promise.all([T.api("/api/project-files"), T.api("/api/project-folders")]);
+  if (n === projectAsked) { projectFiles = files; projectFolders = folders; } // a slower, older answer is dropped
+};
 T.projectView = async (el, me) => {
   const fileIcon = (f) => /^image\//.test(f.mime) ? "file" : /^video\//.test(f.mime) ? "video" : "file";
-  let list = await T.api("/api/project-files"), q = "";
-  el.innerHTML = `<div class="card"><div class="card-h"><h3>Project data</h3><span class="hint">Share any file with the whole team, any size your storage plan allows</span></div>
-    <label class="dropzone" id="pdrop">${T.icon("upload")}<b>Drop files here or click to choose</b><span class="muted small">Images, videos, documents, archives — anything</span>
+  await loadProject();
+  const typed = el.querySelector("#pq")?.value || "";
+  el.innerHTML = `<div class="fitpage pview"><div class="card pdropcard"><div class="card-h"><div id="ptitle" class="pcrumb"></div><div id="pactions" class="row" style="gap:8px"></div></div>
+    <label class="dropzone" id="pdrop">${T.icon("upload")}<b id="pdropt"></b><span class="muted small">Images, videos, documents, archives — anything</span>
       <input type="file" id="pfile" multiple hidden></label><div id="pup"></div></div>
-    <div class="card" style="margin-top:20px"><div class="card-h"><h3>All files</h3>
-      <div class="search">${T.icon("search")}<input class="input" id="pq" placeholder="Search files"></div></div><div id="plist"></div></div>`;
+    <div class="pbelow"><div id="pfolders"></div>
+    <div class="card"><div class="card-h"><h3 id="plisth"></h3>
+      <div class="search">${T.icon("search")}<input class="input" id="pq" placeholder="Search files"></div></div><div id="plist"></div></div></div></div>`;
+  const mayChange = (f) => me.role !== "employee" || f.created_by === me.id;
+  const folderBtns = (f) => (mayChange(f) ? `<button type="button" class="btn btn-icon" data-frename="${f.id}" title="Rename folder" aria-label="Rename folder">${T.icon("edit")}</button><button type="button" class="btn btn-icon del" data-fdel="${f.id}" title="Delete folder" aria-label="Delete folder">${T.icon("trash")}</button>` : "");
   const draw = () => {
-    const shown = list.filter((f) => !q || (f.name + " " + f.uploader).toLowerCase().includes(q));
-    el.querySelector("#plist").innerHTML = shown.length ? `<div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Uploaded by</th><th>Date</th><th></th></tr></thead><tbody>${shown.map((f) => `<tr class="frow" data-open="${f.id}" tabindex="0" title="Click to open">
-      <td><span class="row" style="gap:10px">${T.icon(fileIcon(f))}<b style="word-break:break-all">${T.esc(f.name)}</b></span></td>
+    const list = projectFiles, folders = projectFolders, q = el.querySelector("#pq").value.trim().toLowerCase();
+    const folder = folders.find((f) => f.id === projectFolder);
+    if (!folder) projectFolder = null; // deleted meanwhile
+    el.querySelector("#ptitle").innerHTML = folder ? `<button type="button" class="btn btn-sm" data-fopen="">← All folders</button><h3>${T.icon("folder")}${T.esc(folder.name)}</h3>` : "<h3>Project data</h3>";
+    el.querySelector("#pactions").innerHTML = folder ? folderBtns(folder) : `<button type="button" class="btn primary" data-fnew>${T.icon("plus")}New folder</button>`;
+    el.querySelector("#pdropt").textContent = folder ? `Drop files here or click to upload into “${folder.name}”` : "Drop files here or click to choose";
+    el.querySelector("#pfolders").innerHTML = folder ? "" : `<div class="card"><div class="card-h"><h3>Project folders</h3><span class="hint">${folders.length}</span></div>
+      ${folders.length ? `<div class="pgrid" data-fit="folders">${folders.map((f) => { const inside = list.filter((x) => x.folder_id === f.id);
+        return `<div class="pfolder" data-fopen="${f.id}" tabindex="0" title="Open folder"><span class="pfico">${T.icon("folder")}</span><span class="pfname"><b>${T.esc(f.name)}</b><small>${inside.length} file${inside.length === 1 ? "" : "s"}${inside.length ? " · " + T.fmtSize(inside.reduce((n, x) => n + Number(x.size || 0), 0)) : ""} · ${T.esc(f.creator || "")}</small></span><span class="pfbtns">${folderBtns(f)}</span></div>`; }).join("")}</div>`
+        : '<div class="empty">No folders yet — press New folder to make one</div>'}</div>`;
+    // a search at the top level looks through every folder
+    const here = folder ? list.filter((f) => f.folder_id === folder.id) : q ? list : list.filter((f) => !f.folder_id);
+    const shown = here.filter((f) => !q || (f.name + " " + f.uploader).toLowerCase().includes(q));
+    const where = (f) => (!folder && f.folder_id ? `<span class="pill">${T.esc(folders.find((x) => x.id === f.folder_id)?.name || "")}</span>` : "");
+    el.querySelector("#plisth").textContent = folder ? "Files in this folder" : q ? "Search results" : "Files outside folders";
+    el.querySelector("#plist").innerHTML = shown.length ? `<div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Uploaded by</th><th>Date</th><th></th></tr></thead><tbody data-fit="files-${projectFolder || 0}">${shown.map((f) => `<tr class="frow" data-open="${f.id}" tabindex="0" title="Click to view">
+      <td><span class="row" style="gap:10px">${T.icon(fileIcon(f))}<b style="word-break:break-all">${T.esc(f.name)}</b>${where(f)}</span></td>
       <td>${T.fmtSize(f.size)}</td><td>${T.esc(f.uploader)}</td><td>${T.esc((f.ts || "").slice(0, 16))}</td>
       <td style="white-space:nowrap"><button class="btn btn-sm" data-dl="${f.id}">${T.icon("download")}Download</button>
       ${me.role !== "employee" || f.uploaded_by === me.id ? `<button class="btn btn-icon del" data-rm="${f.id}" title="Delete" aria-label="Delete">${T.icon("trash")}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty">${list.length ? "No files match your search" : "No files yet — upload the first one"}</div>`;
-    el.querySelectorAll("[data-open]").forEach((tr) => {
-      const open = () => T.openProjectFile(list.find((x) => x.id == tr.dataset.open));
-      tr.onclick = open;
-      tr.onkeydown = (e) => { if (e.key === "Enter" && e.target === tr) open(); };
-    });
-    el.querySelectorAll("[data-dl]").forEach((b) => (b.onclick = async (e) => {
-      e.stopPropagation(); b.disabled = true;
+      : `<div class="empty">${q ? "No files match your search" : folder ? "This folder is empty — upload the first file above" : list.length ? "Every file is inside a folder" : "No files yet — upload the first one"}</div>`;
+  };
+  const refresh = async () => { await loadProject(); draw(); };
+  const act = async (fn, ok) => { try { const r = await fn(); await refresh(); if (ok) T.toast(ok); return r; } catch (e) { T.toast(e.message, "err"); } };
+  const nameBox = (title, value, submit) => T.modal({ title, submit, body: `<div class="form-grid">${T.field("Folder name", "name", value, "text", "full required maxlength='80'")}</div>` });
+  const open = (id) => { projectFolder = id; el.querySelector("#pq").value = ""; draw(); };
+  // one handler for the whole page: a live redraw can reuse elements, so nothing is wired to them one by one
+  el.onclick = async (e) => {
+    const hit = (s) => e.target.closest(`[data-${s}]`);
+    if (hit("fnew")) {
+      const f = await nameBox("New project folder", "", "Create folder");
+      if (f) { const r = await act(() => T.api("/api/project-folders", { method: "POST", body: f }), "Folder created"); if (r) open(r.id); }
+    } else if (hit("frename")) {
+      const folder = projectFolders.find((x) => x.id == hit("frename").dataset.frename);
+      const f = await nameBox("Rename folder", folder.name, "Save");
+      if (f) act(() => T.api(`/api/project-folders/${folder.id}`, { method: "PUT", body: f }), "Folder renamed");
+    } else if (hit("fdel")) {
+      const folder = projectFolders.find((x) => x.id == hit("fdel").dataset.fdel);
+      if (projectFiles.some((x) => x.folder_id === folder.id)) return T.toast("Delete the files in this folder first", "err");
+      if (await T.confirm("Delete folder", `Delete the empty folder "${folder.name}"?`)) act(() => T.api(`/api/project-folders/${folder.id}`, { method: "DELETE" }), "Folder deleted");
+    } else if (hit("dl")) {
+      const b = hit("dl"); b.disabled = true;
       try { await T.downloadProjectFile(b.dataset.dl); } catch (er) { T.toast(er.message, "err"); }
       b.disabled = false;
-    }));
-    el.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async (e) => {
-      e.stopPropagation();
-      const f = list.find((x) => x.id == b.dataset.rm);
+    } else if (hit("rm")) {
+      const f = projectFiles.find((x) => x.id == hit("rm").dataset.rm);
+      const line = hit("rm").closest("tr");
       if (!(await T.confirm("Delete file", `Delete "${f.name}" for everyone?`))) return;
-      try { await T.api(`/api/project-files/${f.id}`, { method: "DELETE" }); list = list.filter((x) => x.id !== f.id); draw(); T.toast("File deleted"); } catch (e) { T.toast(e.message, "err"); }
-    }));
+      line.hidden = true; // off the screen at once
+      await act(() => T.api(`/api/project-files/${f.id}`, { method: "DELETE" }), "File deleted");
+      line.hidden = false; // the redraw has removed it, or the delete failed and it is still there
+    } else if (hit("fopen")) open(Number(hit("fopen").dataset.fopen) || null);
+    else if (hit("open")) T.openProjectFile(projectFiles.find((x) => x.id == hit("open").dataset.open));
   };
+  el.onkeydown = (e) => { if (e.key === "Enter" && e.target.matches("[data-open],.pfolder")) e.target.click(); };
   const upload = async (files) => {
+    const target = projectFolder; // stays the same even if another folder is opened while uploading
     for (const f of files) {
       const row = document.createElement("div");
       row.className = "uprow";
@@ -374,9 +419,9 @@ T.projectView = async (el, me) => {
         const { key, upload_url } = await T.api("/api/project-files/sign", { method: "POST", body: { name: f.name } });
         await T.putFile(upload_url, f, (p) => { bar.style.width = Math.round(p * 100) + "%"; st.textContent = `Uploading… ${Math.round(p * 100)}%`; });
         st.textContent = "Saving…";
-        await T.api("/api/project-files", { method: "POST", body: { key, name: f.name, size: f.size, type: f.type } });
+        await T.api("/api/project-files", { method: "POST", body: { key, name: f.name, size: f.size, type: f.type, folder_id: target } });
         bar.style.width = "100%"; row.classList.add("done"); st.textContent = "Uploaded";
-        list = await T.api("/api/project-files"); draw();
+        await refresh();
         setTimeout(() => row.remove(), 4000);
       } catch (e) { row.classList.add("fail"); st.textContent = e.message; T.toast(`${f.name}: ${e.message}`, "err"); }
       finally { T.uploading--; }
@@ -384,10 +429,13 @@ T.projectView = async (el, me) => {
   };
   const pick = el.querySelector("#pfile"), drop = el.querySelector("#pdrop");
   pick.onchange = () => { upload([...pick.files]); pick.value = ""; };
-  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
-  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-  drop.addEventListener("drop", (e) => upload([...e.dataTransfer.files]));
-  el.querySelector("#pq").oninput = (e) => { q = e.target.value.trim().toLowerCase(); draw(); };
+  // set as properties (not added as listeners): a live redraw runs this again on the same elements
+  drop.ondragenter = drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]); };
+  const search = el.querySelector("#pq");
+  if (!search.value && typed) search.value = typed;
+  search.oninput = draw;
   draw();
 };
 T.feedbackList = (list) => list.map((f) => `<div style="padding:8px 12px;margin-top:8px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2)">
@@ -469,6 +517,85 @@ T.liveRoot = null; // set to the page area while a live refresh is running
   });
 })();
 
+/* Fit to screen: a list marked data-fit="name" shows only the rows that fit and gets page buttons for the rest,
+   so the page never scrolls. A chart marked data-zoom is shrunk to fit. Narrow (phone) screens scroll as usual. */
+const fitPage = new Map(); // the page each list is on, kept across live updates
+T.startFit = (view) => {
+  const main = view.closest(".main");
+  const px = (v) => parseFloat(v) || 0;
+  // room between the top of a box and the bottom of the screen, less the padding and borders that close around it
+  const room = (box) => {
+    let tail = 0;
+    for (let n = box; n && n !== main; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      tail += px(s.marginBottom) + (n === box ? 0 : px(s.paddingBottom) + px(s.borderBottomWidth));
+    }
+    return main.getBoundingClientRect().bottom - (box.getBoundingClientRect().top + main.scrollTop) - tail;
+  };
+  const fit = () => {
+    view.querySelectorAll(".pager").forEach((p) => p.remove());
+    view.querySelectorAll(".fit-off").forEach((x) => x.classList.remove("fit-off"));
+    view.querySelectorAll("[data-zoom]").forEach((z) => (z.style.zoom = ""));
+    if (innerWidth <= 900) return;
+    view.querySelectorAll("[data-zoom]").forEach((z) => {
+      const box = z.parentElement, s = getComputedStyle(box), r = z.getBoundingClientRect();
+      if (!r.height) return;
+      const k = Math.min(1, (room(box) - px(s.paddingTop) - px(s.paddingBottom) - 2) / r.height, (box.clientWidth - px(s.paddingLeft) - px(s.paddingRight)) / z.scrollWidth);
+      if (k < 1) z.style.zoom = Math.max(0.3, k);
+    });
+    view.querySelectorAll("[data-fit]").forEach((list) => {
+      const items = [...list.children];
+      if (!items.length || !list.offsetParent) return;
+      const rows = []; // items side by side count as one row
+      for (const item of items) {
+        const r = item.getBoundingClientRect(), last = rows[rows.length - 1];
+        if (last && Math.abs(r.top - last.top) < 4) { last.items.push(item); last.bottom = Math.max(last.bottom, r.bottom); }
+        else rows.push({ top: r.top, bottom: r.bottom, items: [item] });
+      }
+      // a dashboard list has a set height and its page buttons sit in the card's title line; other lists run to the
+      // bottom of the screen (a table's heading row is above its first line) and keep space for the buttons below
+      const inCard = list.classList.contains("scroll"), box = list.closest(".table-wrap") || list;
+      const height = inCard ? list.clientHeight : room(box) - (rows[0].top - box.getBoundingClientRect().top);
+      const buttons = inCard ? 0 : 42;
+      if (rows[rows.length - 1].bottom - rows[0].top <= height + 1) return;
+      const pages = [[]];
+      let top = rows[0].top;
+      for (const row of rows) {
+        if (pages[pages.length - 1].length && row.bottom - top > height - buttons) { pages.push([]); top = row.top; }
+        pages[pages.length - 1].push(row);
+      }
+      if (pages.length < 2) return;
+      const key = list.dataset.fit, at = Math.min(fitPage.get(key) || 0, pages.length - 1);
+      fitPage.set(key, at);
+      pages.forEach((page, i) => i !== at && page.forEach((row) => row.items.forEach((x) => x.classList.add("fit-off"))));
+      const bar = document.createElement("div");
+      bar.className = "pager";
+      bar.innerHTML = `<button type="button" class="btn btn-sm" data-pg="-1" ${at ? "" : "disabled"} aria-label="Previous page">${inCard ? "‹" : "‹ Prev"}</button><span>${at + 1} / ${pages.length}</span><button type="button" class="btn btn-sm" data-pg="1" ${at < pages.length - 1 ? "" : "disabled"} aria-label="Next page">${inCard ? "›" : "Next ›"}</button>`;
+      bar.dataset.for = key;
+      const title = inCard && list.parentElement.querySelector(".card-h");
+      if (title) title.querySelector("h3").after(bar);
+      else box.after(bar);
+    });
+  };
+  const watch = new MutationObserver((changes) => {
+    // the running clocks change every second but never change the layout
+    if (changes.every((c) => (c.target.nodeType === 1 ? c.target : c.target.parentElement)?.closest("[data-timer]"))) return;
+    run();
+  });
+  const run = () => { watch.disconnect(); try { fit(); } finally { watch.observe(view, { childList: true, subtree: true }); } };
+  view.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pg]");
+    if (!b) return;
+    e.stopPropagation();
+    const key = b.parentElement.dataset.for;
+    fitPage.set(key, (fitPage.get(key) || 0) + Number(b.dataset.pg));
+    run();
+  }, true);
+  window.addEventListener("resize", run);
+  document.fonts?.ready.then(run);
+  run();
+};
+
 /* shell: builds sidebar + topbar, routes by hash */
 T.shell = ({ me, nav, views, tagline }) => {
   const root = document.getElementById("app");
@@ -479,7 +606,7 @@ T.shell = ({ me, nav, views, tagline }) => {
       <div class="nav-label">Menu</div>
       <nav class="nav">${items.map((n) => `<a data-view="${n.id}" title="${T.esc(n.label)}">${T.icon(n.icon)}<span>${n.label}</span></a>`).join("")}
         <a class="logout" id="logoutBtn" title="Logout">${T.icon("logout")}<span>Logout</span></a></nav>
-      <div class="side-card">${T.avatar(me.user)}<div><div class="who">${T.esc(me.user.name)}</div><div class="role">${T.jobRole(me.user)}</div></div></div>
+      <div class="side-card">${T.avatar(me.user)}<div><div class="who">${T.esc(me.user.name)}</div><div class="role">${T.roleName(me.user)}</div></div></div>
     </aside></div>
     <div class="scrim" id="scrim"></div>
     <main class="main">
@@ -533,15 +660,33 @@ T.shell = ({ me, nav, views, tagline }) => {
   const triggerLiveRefresh = () => {
     if (!activeItem || !activeView || document.hidden || T.uploading) return; // a live re-render would wipe running upload bars
     if (document.querySelector(".overlay")) { T.onLive && T.onLive(); return; } // an open popup refreshes itself instead of the page behind it
-    T.liveRoot = activeView;
-    Promise.resolve(views[activeItem.id](activeView)).catch(() => {}).finally(() => { T.liveRoot = null; });
+    liveRender(false);
+  };
+  // Redraws the open page in place: only what changed is patched, so nothing blanks or jumps. One redraw runs at a
+  // time (two at once would make the second one rebuild the page); changes that arrive meanwhile get one more pass.
+  let liveBusy = false, liveAgain = null;
+  const liveRender = async (afterAction) => {
+    if (liveBusy) { liveAgain = !!(liveAgain || afterAction); return; }
+    liveBusy = true;
+    for (let after = afterAction; after !== null; after = liveAgain, liveAgain = null) {
+      const view = activeView, item = activeItem;
+      if (!view || !item) break;
+      T.liveRoot = view;
+      try {
+        await views[item.id](view);
+        // after something the viewer just did, drop-downs go back to what the server now says
+        if (after) view.querySelectorAll("select").forEach((s) => { const o = [...s.options].find((x) => x.defaultSelected) || s.options[0]; if (o) s.value = o.value; });
+      } catch (e) { /* keep showing what is there; the next change or timed check tries again */ }
+      T.liveRoot = null;
+    }
+    liveBusy = false;
   };
   (async () => {
     try {
       const cfg = await fetch("/api/public-config").then((r) => r.json());
       window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key)
         .channel("pulse")
-        .on("broadcast", { event: "changed" }, () => { clearTimeout(pulseDebounce); pulseDebounce = setTimeout(triggerLiveRefresh, 400); })
+        .on("broadcast", { event: "changed" }, () => { clearTimeout(pulseDebounce); pulseDebounce = setTimeout(() => { triggerLiveRefresh(); T.notify?.(); }, 400); })
         .subscribe();
       window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key)
         .channel("chat").on("broadcast", { event: "changed" }, () => T.onChatPing?.()).subscribe();
@@ -571,19 +716,29 @@ T.shell = ({ me, nav, views, tagline }) => {
       await views[item.id](view);
       view.firstElementChild?.classList.add("view");
       activeItem = item; activeView = view;
-      if (item.refresh) refreshTimer = setInterval(() => {
-        if (document.hidden || document.querySelector(".overlay") || T.uploading) return;
-        T.liveRoot = view;
-        Promise.resolve(views[item.id](view)).catch(() => {}).finally(() => { T.liveRoot = null; });
-      }, item.refresh);
+      // live nudges redraw at once; this timed check covers a missed one (the chat page keeps itself up to date)
+      if (item.id !== "chat") refreshTimer = setInterval(triggerLiveRefresh, item.refresh || 30000);
     } catch (e) {
       view.innerHTML = `<div class="card empty">${T.icon("alert")}<p class="mt">${T.esc(e.message)}</p></div>`;
     }
   };
-  T.reload = route;
+  T.reload = () => (activeView ? liveRender(true) : route()); // after an action: update in place, no loading flash
   window.addEventListener("hashchange", route);
+  T.reopen = route; // draw the current page from scratch (used when the bell points at it)
   route();
+  T.startFit(document.getElementById("view"));
   T.startChatBadge?.();
+  T.startNotifications?.();
+};
+
+// my own name or photo changed: update the sidebar card and the open page without reloading
+T.refreshMe = async () => {
+  const me = await T.api("/api/me");
+  Object.assign(T.me.user, me.user);
+  const card = document.querySelector(".side-card");
+  if (card) card.innerHTML = `${T.avatar(T.me.user)}<div><div class="who">${T.esc(T.me.user.name)}</div><div class="role">${T.roleName(T.me.user)}</div></div>`;
+  T.onLive?.();
+  T.reload?.();
 };
 
 T.boot = async (expected, start) => {

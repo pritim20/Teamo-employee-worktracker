@@ -15,7 +15,7 @@ V.dashboard = async (el) => {
   const hour = T.now().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const rate = d.total ? Math.round((d.present / d.total) * 100) : 0;
-  el.innerHTML = `<div>
+  el.innerHTML = `<div class="dash">
     <div class="card hero"><div class="row between wrap">
       <div><h2>${greet}, ${T.esc(ME.user.name.split(" ")[0])} 👋</h2>
       <p>${d.present} of ${d.total} team members are working today · ${d.in_meeting} in meetings right now · ${d.overdue} overdue task${d.overdue === 1 ? "" : "s"}</p></div>
@@ -23,42 +23,36 @@ V.dashboard = async (el) => {
       ${can("meetings.manage") ? `<a class="btn" href="#meetings" style="background:#fff;color:#4f46e5;border:none">${T.icon("video")}Schedule meeting</a>` : ""}</div>
     </div></div>
 
-    <div class="grid g-3 mt">
+    <div class="grid g-3">
       ${T.stat("Total Employees", d.total, "users", "indigo")}
       ${T.stat("Present Today", d.present, "check", "green", `<b style="color:var(--green)">${rate}%</b> attendance`)}
       ${T.stat("In Meeting", d.in_meeting, "video", "pink", `${d.meetings_today.length} meetings scheduled today`)}
     </div>
 
-    <div class="grid g-21 mt">
+    <div class="grid dash-mid">
       <div class="card"><div class="card-h"><h3>Attendance – last 7 days</h3><span class="hint">Employees present</span></div>${T.bars(d.week)}</div>
       <div class="card"><div class="card-h"><h3>Task overview</h3></div>
         ${T.donut([{ label: "Assigned", value: d.task_stats.Assigned, color: "#f59e0b" }, { label: "In Progress", value: d.task_stats["In Progress"], color: "#3b82f6" }, { label: "Submitted", value: d.task_stats.Submitted, color: "#8b5cf6" }, { label: "Approved", value: d.task_stats.Approved, color: "#10b981" }], "Tasks")}</div>
+        <div class="card fit"><div class="card-h"><h3>Today's meetings</h3><a class="hint" href="#meetings">View all</a></div>
+          <div class="list scroll">${d.meetings_today.length ? d.meetings_today.map((m) => `<div class="li"><div class="time-chip">${T.fmtTime(m.start_time).replace(" ", "<small>")}</small></div>
+          <div class="grow"><div class="t">${T.esc(m.title)}</div><div class="s">${T.icon("pin", "i")} ${T.where(m.location, m.state === "Completed")} · ${m.participants} people</div></div></div>`).join("") : `<div class="muted">No meetings today</div>`}</div></div>
     </div>
 
-    <div class="grid g-21 mt">
-      <div class="card"><div class="card-h"><h3>Live team status</h3><span class="hint row" style="gap:6px"><span class="live-dot"></span>Auto-refreshing</span></div>
-        <div class="table-wrap"><table><thead><tr><th>Employee</th><th>Login</th><th>Status</th></tr></thead><tbody>
+    <div class="grid dash-fill dash-two">
+      <div class="card fit"><div class="card-h"><h3>Live team status</h3><span class="hint row" style="gap:6px"><span class="live-dot"></span>Auto-refreshing</span></div>
+        <div class="table-wrap scroll"><table><thead><tr><th>Employee</th><th>Login</th><th>Status</th></tr></thead><tbody>
         ${d.live.map((e) => `<tr><td>${T.person(e)}</td><td>${T.fmtTime(e.check_in)}</td><td>${T.statusBadge(e.live_status)}</td></tr>`).join("")}
         </tbody></table></div></div>
-      <div class="grid" style="align-content:start">
-        <div class="card"><div class="card-h"><h3>Today's meetings</h3><a class="hint" href="#meetings">View all</a></div>
-          <div class="list">${d.meetings_today.length ? d.meetings_today.map((m) => `<div class="li"><div class="time-chip">${T.fmtTime(m.start_time).replace(" ", "<small>")}</small></div>
-          <div class="grow"><div class="t">${T.esc(m.title)}</div><div class="s">${T.icon("pin", "i")} ${T.where(m.location, m.state === "Completed")} · ${m.participants} people</div></div></div>`).join("") : `<div class="muted">No meetings today</div>`}</div></div>
-      </div>
-    </div>
-
-    <div class="grid mt">
-      <div class="card"><div class="card-h"><h3>Priority tasks</h3><a class="hint" href="#tasks">Manage</a></div><div class="list">
+      <div class="card fit"><div class="card-h"><h3>Priority tasks</h3><a class="hint" href="#tasks">Manage</a></div><div class="list scroll">
         ${d.top_tasks.map((t) => `<div class="li"><div class="grow"><div class="t">${T.esc(t.title)}</div><div class="s">${T.esc(t.assignee || "Unassigned")} · due ${T.fmtDate(t.due_date)}</div></div>${T.badge(t.priority)}${T.badge(t.status)}</div>`).join("") || '<div class="muted">All caught up 🎉</div>'}</div></div>
     </div></div>`;
 };
 
 /* ---------------- Employee management (lives inside the Organization page's Directory tab) ---------------- */
-const employeeForm = (u = {}) => `<div class="form-grid">
+const employeeForm = (u = {}) => `<div class="form-grid emp-form">
   ${T.field("Full name", "name", u.name)}${T.field("Email", "email", u.email, "email")}
   ${T.field(u.id ? "New password (optional)" : "Password", "password", "", "password")}
-  ${T.select("Role", "job_role", ["Engineer", "Team Lead"], u.job_role || (T.peopleCache.get(u.id)?.is_lead ? "Team Lead" : "Engineer"))}
-  ${T.select("Panel access", "role", [["employee", "Work panel"], ["manager", "Manager panel"], ...(ME.user.role === "admin" ? [["admin", "Management panel (full access)"]] : [])], u.role || "employee")}
+  ${T.select("Role", "role", [["employee", "Employee"], ...(ME.user.role === "admin" ? [["admin", "Admin"]] : []), ...(u.role === "manager" ? [["manager", "Manager"]] : [])], u.role || "employee")}
   ${T.field("Designation", "designation", u.designation)}
   ${T.field("Phone", "phone", u.phone)}${T.select("Gender", "gender", [["", "—"], "Male", "Female", "Other"], u.gender || "")}
   ${T.field("Address", "address", u.address, "textarea", "full")}${T.field("Joining date", "joined", u.joined || T.today(), "date")}
@@ -89,6 +83,8 @@ T.adminActions = {
         const f = await T.modal({ title: `Approve ${p.name}`, submit: "Approve & email login details", body: `<p class="muted small" style="margin-bottom:12px">Choose the company login for this employee. It will be emailed to their personal address, <b>${T.esc(p.email)}</b>.</p>
           <div class="form-grid">${T.field("Company email id", "email", suggestEmail(p.name), "email", "full")}
           <div class="field full"><label>Password</label><div class="row" style="gap:6px"><input class="input" name="password" id="apw" value="${genPw()}" required minlength="6" autocomplete="off"><button type="button" class="btn" id="regen">Generate</button></div></div>
+          ${T.select("Role", "role", [["employee", "Employee"], ...(ME.user.role === "admin" ? [["admin", "Admin"]] : [])], "employee", "full")}
+          <p class="small muted field full" id="rolehint">They sign in with this email id and password, and the panel for this role opens.</p>
           ${T.field("Designation (optional)", "designation", "")}</div>`,
           onOpen: (ov) => (ov.querySelector("#regen").onclick = () => (ov.querySelector("#apw").value = genPw())) });
         if (!f) return; body = { decision, ...f };
@@ -122,14 +118,21 @@ T.adminActions = {
   remove: async (id) => {
     const u = (await T.api("/api/employees")).find((x) => x.id == id);
     if (!u) return T.toast("Person not found", "err");
-    if (!(await T.confirm("Delete employee", `Remove ${u.name}? Their attendance history will be deleted and tasks unassigned.`))) return;
-    try { await T.api(`/api/employees/${u.id}`, { method: "DELETE" }); T.toast("Employee removed"); T.reload(); } catch (e) { T.toast(e.message, "err"); }
+    let n;
+    try { n = await T.api(`/api/employees/${u.id}/data-summary`); } catch (e) { return T.toast(e.message, "err"); }
+    const count = (k, one) => `${k} ${one}${k === 1 ? "" : "s"}`;
+    if (!(await T.confirm("Delete employee", `Permanently delete ${u.name} and all their data: ${count(n.attendance_days, "attendance day")}, ${count(n.tasks, "task")}, ${count(n.messages, "chat message")} (including direct chats with them) and ${count(n.files, "uploaded project file")}. This cannot be undone.`))) return;
+    // the row goes at once; if the server refuses, the redraw brings it back
+    document.querySelectorAll(`#view [data-d="${u.id}"]`).forEach((b) => b.closest("tr")?.remove());
+    T.toast("Deleting…");
+    try { await T.api(`/api/employees/${u.id}`, { method: "DELETE" }); T.toast("Employee and all their data deleted"); T.peopleCache.delete(u.id); T.notify?.(); } catch (e) { T.toast(e.message, "err"); }
+    T.reload();
   },
 };
 
 /* ---------------- Tasks ---------------- */
 let PROJECTS = [];
-const taskForm = (t = {}) => `<div class="form-grid">
+const taskForm = (t = {}) => `<div class="form-grid task-form">
   ${T.field("Title", "title", t.title, "text", "full")}
   ${T.field("Description", "description", t.description, "textarea", "full")}
   ${T.select("Assign to", "assigned_to", empOptions(), t.assigned_to ?? "")}
@@ -138,29 +141,31 @@ const taskForm = (t = {}) => `<div class="form-grid">
   ${T.select("Priority", "priority", ["High", "Medium", "Low"], t.priority || "Medium")}
   ${t.work_note ? `<div class="field full"><label>Work submitted by employee</label><div class="card" style="padding:10px 12px;white-space:pre-wrap">${T.esc(t.work_note)}</div></div>` : ""}</div>`;
 
+const taskView = { tab: "All", q: "", who: "" }; // filters survive live updates
+T.showTaskTab = (tab) => Object.assign(taskView, { tab, q: "", who: "" });
 V.tasks = async (el) => {
   await loadEmployees();
   const tasks = await T.api("/api/tasks");
   PROJECTS = [...new Set(tasks.map((t) => t.project).filter(Boolean))].sort();
   const TABS = ["All", "Assigned", "In Progress", "Submitted", "Approved"];
-  let tab = "All", q = "", who = "";
-  const mine = () => tasks.filter((t) => (!who || String(t.assigned_to) === who) && `${t.title} ${t.assignee}`.toLowerCase().includes(q));
-  el.innerHTML = `<div><div class="toolbar"><div class="search">${T.icon("search")}<input class="input" id="q" placeholder="Search tasks"></div>
-    <select class="input" id="who" style="width:200px">${empOptions().map(([v, l]) => `<option value="${v}">${v === "" ? "All employees" : T.esc(l)}</option>`).join("")}</select>
+  let { tab, q, who } = taskView;
+  const mine = () => tasks.filter((t) => (!who || String(t.assigned_to) === who) && `${t.title} ${t.assignee}`.toLowerCase().includes(q.toLowerCase()));
+  el.innerHTML = `<div><div class="toolbar"><div class="search">${T.icon("search")}<input class="input" id="q" placeholder="Search tasks" value="${T.esc(q)}"></div>
+    <select class="input" id="who" style="width:200px">${empOptions().map(([v, l]) => `<option value="${v}"${String(v) === who ? " selected" : ""}>${v === "" ? "All employees" : T.esc(l)}</option>`).join("")}</select>
     <div class="tabs" id="tabs"></div>
     <div class="grow"></div><button class="btn primary" id="add">${T.icon("plus")}New task</button></div><div class="task-grid" id="tv"></div></div>`;
   const draw = () => {
     const base = mine();
     el.querySelector("#tabs").innerHTML = TABS.map((s) => `<button data-t="${s}" class="${s === tab ? "on" : ""}">${s} <span class="muted">${s === "All" ? base.length : base.filter((t) => t.status === s).length}</span></button>`).join("");
-    el.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = b.dataset.t; draw(); }));
+    el.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = taskView.tab = b.dataset.t; draw(); }));
     const list = base.filter((t) => tab === "All" || t.status === tab);
     el.querySelector("#tv").innerHTML = list.map((t) => T.taskCard(t, { staff: true,
       actions: (t.status === "Submitted" ? `<button class="btn btn-sm success" data-review="${t.id}">Review work</button>` : "") + `<button class="btn btn-icon del" data-d="${t.id}" title="Delete task" aria-label="Delete task">${T.icon("trash")}</button>` })).join("")
       || `<div class="card empty">No ${tab === "All" ? "" : tab.toLowerCase() + " "}tasks</div>`;
   };
   draw();
-  el.querySelector("#q").oninput = (e) => { q = e.target.value.toLowerCase(); draw(); };
-  el.querySelector("#who").onchange = (e) => { who = e.target.value; draw(); };
+  el.querySelector("#q").oninput = (e) => { taskView.q = e.target.value; q = taskView.q.toLowerCase(); draw(); };
+  el.querySelector("#who").onchange = (e) => { who = taskView.who = e.target.value; draw(); };
   el.querySelector("#add").onclick = async () => {
     let ov;
     const f = await T.modal({ title: "New task", body: taskForm().replace(/<\/div>$/, T.attachFields() + "</div>"), submit: "Create task", onOpen: (o) => (ov = o) });
@@ -191,14 +196,20 @@ V.tasks = async (el) => {
     if (db) {
       const t = tasks.find((x) => x.id == db.dataset.d);
       if (!(await T.confirm("Delete task", `Delete "${t.title}"? It will be removed for the employee too, including their notes, files and feedback.`))) return;
-      await T.api(`/api/tasks/${t.id}`, { method: "DELETE" }); T.toast("Task deleted"); T.reload();
+      tasks.splice(tasks.indexOf(t), 1); draw(); // off the screen at once
+      try { await T.api(`/api/tasks/${t.id}`, { method: "DELETE" }); T.toast("Task deleted"); } catch (e) { T.toast(e.message, "err"); }
+      T.reload();
     }
   };
 };
 
 /* ---------------- Attendance ---------------- */
-V.attendance = async (el, date = T.today(), q = "") => {
+const attView = { date: "", q: "" }; // an empty date means "today", so it follows the calendar
+V.attendance = async (el, date = attView.date || T.today(), q = attView.q) => {
+  attView.date = date === T.today() ? "" : date; attView.q = q;
   const d = await T.api(`/api/attendance?date=${date}`);
+  if (date !== (attView.date || T.today())) return; // another day was picked while this one was loading
+  q = attView.q;
   const count = (s) => d.records.filter((r) => r.status === s).length;
   el.innerHTML = `<div><div class="toolbar">
       <button class="btn btn-ghost" id="prev">‹</button><input type="date" class="input" id="dt" value="${d.date}" style="width:170px"><button class="btn btn-ghost" id="next">›</button>
@@ -218,12 +229,12 @@ V.attendance = async (el, date = T.today(), q = "") => {
       || `<tr><td colspan="8" class="empty">No matching employees</td></tr>`;
     el.querySelectorAll("[data-u]").forEach((b) => (b.onclick = () => markAttendance(b.dataset.u)));
   };
-  const go = (nd) => V.attendance(el, nd, q);
+  const go = (nd) => V.attendance(el, nd, attView.q);
   el.querySelector("#dt").onchange = (e) => go(e.target.value);
   el.querySelector("#prev").onclick = () => go(T.addDays(d.date, -1));
   el.querySelector("#next").onclick = () => go(T.addDays(d.date, 1));
   el.querySelector("#tdy").onclick = () => go(T.today());
-  el.querySelector("#q").oninput = (e) => { q = e.target.value; draw(); };
+  el.querySelector("#q").oninput = (e) => { q = attView.q = e.target.value; draw(); };
   const markAttendance = async (uid) => {
     const r = d.records.find((x) => x.id == uid);
     const f = await T.modal({ title: `Mark attendance · ${r.name}`, body: `<div class="form-grid">
@@ -256,10 +267,11 @@ const meetingModal = (title, m) => T.modal({ title, body: meetingForm(m), wide: 
     cb.onchange = sync; sync();
   } });
 
+let meetingTab = "Scheduled";
 V.meetings = async (el) => {
   await loadEmployees();
   const ms = await T.api("/api/meetings");
-  let tab = "Scheduled";
+  let tab = meetingTab;
   el.innerHTML = `<div><div class="toolbar"><div class="tabs" id="tabs">${["Scheduled", "In Progress", "Completed", "All"].map((t) => `<button data-t="${t}" class="${t === tab ? "on" : ""}">${t} <span class="muted">${t === "All" ? ms.length : ms.filter((m) => m.state === t).length}</span></button>`).join("")}</div>
     <div class="grow"></div><button class="btn primary" id="add">${T.icon("plus")}Schedule meeting</button></div><div class="grid g-3" id="mg"></div></div>`;
   const draw = () => {
@@ -279,7 +291,7 @@ V.meetings = async (el) => {
       || `<div class="card empty" style="grid-column:1/-1">No ${tab.toLowerCase()} meetings</div>`;
   };
   draw();
-  el.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = b.dataset.t; el.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  el.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { tab = meetingTab = b.dataset.t; el.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
   el.querySelector("#add").onclick = async () => {
     const f = await meetingModal("Schedule meeting");
     if (!f) return;
@@ -302,15 +314,21 @@ V.meetings = async (el) => {
     if (db) {
       const m = ms.find((x) => x.id == db.dataset.d);
       if (!(await T.confirm("Cancel meeting", `Delete "${m.title}"?`))) return;
-      await T.api(`/api/meetings/${m.id}`, { method: "DELETE" }); T.toast("Meeting deleted"); T.reload();
+      ms.splice(ms.indexOf(m), 1); draw(); // off the screen at once
+      try { await T.api(`/api/meetings/${m.id}`, { method: "DELETE" }); T.toast("Meeting deleted"); } catch (e) { T.toast(e.message, "err"); }
+      T.reload();
     }
   };
 };
 
 /* ---------------- Reports ---------------- */
-V.reports = async (el, from, to) => {
+const reportView = { from: "", to: "" }; // empty means the last 30 days, ending today
+V.reports = async (el, from = reportView.from, to = reportView.to) => {
+  reportView.from = from || ""; reportView.to = to && to !== T.today() ? to : "";
+  const asked = `${reportView.from}|${reportView.to}`;
   to ||= T.today(); from ||= T.addDays(to, -29);
   const r = await T.api(`/api/reports?from=${from}&to=${to}`);
+  if (asked !== `${reportView.from}|${reportView.to}`) return; // another range was picked while this one was loading
   const sum = (k) => r.employees.reduce((n, e) => n + e[k], 0);
   el.innerHTML = `<div><div class="toolbar"><div class="field" style="flex-direction:row;align-items:center;gap:8px"><label>From</label><input type="date" class="input" id="f" value="${from}" style="width:165px"></div>
     <div class="field" style="flex-direction:row;align-items:center;gap:8px"><label>To</label><input type="date" class="input" id="t" value="${to}" style="width:165px"></div>
@@ -370,14 +388,15 @@ V.settings = async (el) => {
     if (f.new !== f.confirm) return T.toast("Passwords don't match", "err");
     try { await T.api("/api/account/password", { method: "PUT", body: f }); T.toast("Password updated"); e.target.reset(); } catch (er) { T.toast(er.message, "err"); }
   };
-  el.querySelector("#newAdmin")?.addEventListener("click", async () => {
+  const newAdmin = el.querySelector("#newAdmin");
+  if (newAdmin) newAdmin.onclick = async () => {
     const body = `<div class="form-grid">${T.field("Full name", "name", "")}${T.field("Email", "email", "", "email")}
       ${T.field("Password", "password", "", "password")}${T.field("Phone", "phone", "")}</div>`;
     const f = await T.modal({ title: "Create new admin", body, submit: "Create admin" });
     if (!f) return;
     try { await T.api("/api/employees", { method: "POST", body: { ...f, role: "admin" } }); T.toast("Admin account created"); }
     catch (er) { T.toast(er.message, "err"); }
-  });
+  };
 };
 
 /* ---------------- Email notifications (shown on the Permissions page) ---------------- */
@@ -432,11 +451,12 @@ V.permissions = async (el) => {
     }
     await renderEmailSettings(box);
   }
-  el.querySelector("#save")?.addEventListener("click", async () => {
+  const save = el.querySelector("#save");
+  if (save) save.onclick = async () => {
     const body = { admin: {}, manager: {}, employee: {} };
     el.querySelectorAll("[data-k]:not(:disabled)").forEach((c) => (body[c.dataset.r][c.dataset.k] = c.checked));
     try { await T.api("/api/permissions", { method: "PUT", body }); T.toast("Permissions updated"); } catch (e) { T.toast(e.message, "err"); }
-  });
+  };
 };
 
 T.boot("admin", async (me) => {
@@ -446,13 +466,13 @@ T.boot("admin", async (me) => {
     me, tagline: me.user.role === "admin" ? "Admin Console" : "Manager Console", views: V,
     nav: [
       { id: "dashboard", label: "Dashboard", icon: "grid", refresh: 30000 },
-      { id: "organization", label: "Employee Management", icon: "users", perm: "directory.view", title: "Employee Management", sub: "People, organization chart and teams — all in one place" },
-      { id: "chat", label: "Chat", icon: "chat", perm: "directory.view", sub: "Direct messages, groups, invitations and join requests" },
+      { id: "organization", label: "Employee Management", icon: "users", perm: "directory.view", title: "Employee Management" },
+      { id: "chat", label: "Chat", icon: "chat", perm: "directory.view" },
       { id: "tasks", label: "Task Management", icon: "list", perm: "tasks.manage" },
       { id: "attendance", label: "Attendance", icon: "check", perm: "attendance.manage" },
       { id: "meetings", label: "Meeting Management", icon: "video", perm: "meetings.manage" },
       { id: "reports", label: "Reports & Analytics", icon: "chart", perm: "reports.view" },
-      { id: "settings", label: "Settings", icon: "cog", sub: "System preferences and account" },
+      { id: "settings", label: "Settings", icon: "cog" },
       { id: "permissions", label: "Permissions", icon: "shield", sub: "Role-based access control" },
       { id: "project", label: "Project Data", icon: "folder", sub: "Share files with your team" },
     ],

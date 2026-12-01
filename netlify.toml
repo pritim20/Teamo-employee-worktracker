@@ -2,6 +2,10 @@
   publish = "teamo/frontend"
   functions = "netlify/functions"
 
+[functions]
+  # the email wording is read from these files at run time, so they must be shipped with the function
+  included_files = ["teamo/mail_templates/**"]
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"

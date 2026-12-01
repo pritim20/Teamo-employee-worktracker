@@ -5,7 +5,7 @@ const express = require("express");
 const cookieParser = require("cookie-parser");
 const multer = require("multer");
 
-const { row, rows, execute } = require("./db");
+const { row, rows, execute, batch } = require("./db");
 const {
   generatePasswordHash, checkPasswordHash, writeSession, attachSession,
   publicUser, userPerms, requireLogin, requireStaff, requireEmployee, needsPerm, COOKIE_NAME,
@@ -14,6 +14,7 @@ const { today, nowTime, nowClock, nowTs, addDays, setTimezone, getTimezone, refr
 const { ALL_PERMS, EMPLOYEE_PERMS, LOCKED, MAIL_KEYS, STATUSES } = require("./constants");
 const { mailConfig, sendMail, mailHtml, mailRegistrationReceived, mailCredentials, mailRejected } = require("./mail");
 const { broadcast } = require("./realtime");
+const { purgeUser, userDataSummary } = require("./purge");
 const { uploadFile, removeFiles, signedUrl, projectUploadUrl, projectFileExists, projectDownloadUrl, removeProjectFiles } = require("./storage");
 
 const app = express();
@@ -233,7 +234,6 @@ function validateUserPayload(b, creating) {
   }
   if (b.email && !b.email.includes("@")) return "Enter a valid email";
   if (b.role && !["admin", "manager", "employee"].includes(b.role)) return "Invalid role";
-  if (b.job_role && !["Engineer", "Team Lead"].includes(b.job_role)) return "Invalid role";
   return null;
 }
 
@@ -246,8 +246,8 @@ app.post("/api/employees", requireStaff("employees.manage"), async (req, res) =>
   if (await row("SELECT id FROM users WHERE lower(email)=?", [b.email.trim().toLowerCase()])) return res.status(400).json({ error: "Email already exists" });
   const { COLORS } = require("./constants");
   const uid = await execute(
-    "INSERT INTO users(name,email,password,role,job_role,designation,phone,joined,color,address,gender) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-    [b.name.trim(), b.email.trim().toLowerCase(), generatePasswordHash(b.password), role, b.job_role || "Engineer", b.designation || "",
+    "INSERT INTO users(name,email,password,role,designation,phone,joined,color,address,gender) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    [b.name.trim(), b.email.trim().toLowerCase(), generatePasswordHash(b.password), role, b.designation || "",
      b.phone || "", b.joined || today(), COLORS[Math.floor(Math.random() * COLORS.length)], (b.address || "").slice(0, 300),
      ["Male", "Female", "Other"].includes(b.gender) ? b.gender : ""]
   );
@@ -266,7 +266,7 @@ app.put("/api/employees/:uid", requireStaff("employees.manage"), async (req, res
   if (err) return res.status(400).json({ error: err });
   if (uid === me.id && b.role && b.role !== u.role) return res.status(400).json({ error: "You cannot change your own role" });
   const fields = {};
-  for (const k of ["name", "email", "role", "job_role", "designation", "phone", "address", "gender", "joined", "active"]) {
+  for (const k of ["name", "email", "role", "designation", "phone", "address", "gender", "joined", "active"]) {
     if (k in b) fields[k] = b[k];
   }
   if ("email" in fields) {
@@ -282,18 +282,18 @@ app.put("/api/employees/:uid", requireStaff("employees.manage"), async (req, res
   res.json({ ok: true });
 });
 
+// counts of what deleting this account would erase, for the confirmation box
+app.get("/api/employees/:uid/data-summary", requireStaff("employees.manage"), async (req, res) => {
+  res.json(await userDataSummary(Number(req.params.uid) || 0));
+});
+
 app.delete("/api/employees/:uid", requireStaff("employees.manage"), async (req, res) => {
   const uid = Number(req.params.uid);
   const u = await row("SELECT * FROM users WHERE id=?", [uid]);
   if (!u) return res.status(404).json({ error: "Not found" });
   if (uid === req.user.id) return res.status(400).json({ error: "You cannot delete yourself" });
   if (u.role === "admin" && req.user.role !== "admin") return res.status(403).json({ error: "Only admins can delete admin accounts" });
-  await execute("DELETE FROM meeting_participants WHERE user_id=?", [uid]);
-  await execute("DELETE FROM attendance WHERE user_id=?", [uid]);
-  await execute("DELETE FROM attendance_sessions WHERE user_id=?", [uid]);
-  for (const t of ["chat_members", "chat_invites", "chat_requests"]) await execute(`DELETE FROM ${t} WHERE user_id=?`, [uid]);
-  await execute("UPDATE tasks SET assigned_to=NULL WHERE assigned_to=?", [uid]);
-  await execute("DELETE FROM users WHERE id=?", [uid]);
+  await purgeUser(uid);
   await audit(req, "EMPLOYEE_DELETE", `Deleted ${u.name} (${u.email})`);
   res.json({ ok: true });
 });
@@ -310,14 +310,18 @@ app.post("/api/registrations/:uid/decision", requireStaff("employees.manage"), a
   if (!u) return res.status(404).json({ error: "This registration was already handled" });
   const b = req.body || {};
   if (b.decision === "approve") {
+    // the role decides which panel opens when they sign in with these details
+    const role = b.role || "employee";
+    if (!["employee", "admin"].includes(role)) return res.status(400).json({ error: "Pick Employee or Admin" });
+    if (role === "admin" && req.user.role !== "admin") return res.status(403).json({ error: "Only admins can create admin accounts" });
     const login = (b.email || "").trim().toLowerCase(), pw = b.password || "";
     const domain = login.split("@").pop() || "";
     if (!login.includes("@") || !domain.includes(".") || login.includes(" ")) return res.status(400).json({ error: "Enter the employee's company email id" });
     if (pw.length < 6) return res.status(400).json({ error: "The password must be at least 6 characters" });
     if (await row("SELECT id FROM users WHERE lower(email)=? AND id!=?", [login, uid])) return res.status(400).json({ error: "That email id is already used by someone else" });
-    await execute("UPDATE users SET approval='approved', active=1, email=?, password=?, designation=? WHERE id=?",
-      [login, generatePasswordHash(pw), (b.designation || "").trim().slice(0, 80), uid]);
-    await audit(req, "REGISTRATION_APPROVE", `Approved ${u.name} as ${login}`);
+    await execute("UPDATE users SET approval='approved', active=1, email=?, password=?, designation=?, role=? WHERE id=?",
+      [login, generatePasswordHash(pw), (b.designation || "").trim().slice(0, 80), role, uid]);
+    await audit(req, "REGISTRATION_APPROVE", `Approved ${u.name} as ${role} (${login})`);
     // The frontend already has a graceful fallback for emailed:false — it shows the
     // credentials for the admin to share manually if sending fails or mail isn't set up.
     // one sign-in page for everyone; the account's role decides which dashboard opens
@@ -376,13 +380,12 @@ app.delete("/api/tasks/:tid", requireStaff("tasks.manage"), async (req, res) => 
   const tid = Number(req.params.tid);
   const t = await row("SELECT * FROM tasks WHERE id=?", [tid]);
   if (!t) return res.status(404).json({ error: "Not found" });
-  const atts = await rows("SELECT stored FROM task_attachments WHERE task_id=? AND stored!=''", [tid]);
-  await removeFiles(atts.map((a) => a.stored)).catch(() => {});
-  await execute("DELETE FROM task_attachments WHERE task_id=?", [tid]);
-  await execute("DELETE FROM task_feedback WHERE task_id=?", [tid]);
-  await execute("DELETE FROM task_comments WHERE task_id=?", [tid]);
-  await execute("DELETE FROM task_activity WHERE task_id=?", [tid]);
-  await execute("DELETE FROM tasks WHERE id=?", [tid]);
+  const [atts] = await batch([
+    `SELECT stored FROM task_attachments WHERE task_id=${t.id} AND stored<>''`,
+    ...["task_attachments", "task_feedback", "task_comments", "task_activity"].map((table) => `DELETE FROM ${table} WHERE task_id=${t.id}`),
+    `DELETE FROM tasks WHERE id=${t.id}`,
+  ]);
+  await removeFiles(atts.rows.map((a) => a.stored)).catch(() => {});
   await audit(req, "TASK_DELETE", `Task #${tid} '${t.title}' deleted`);
   res.json({ ok: true });
 });
@@ -666,9 +669,10 @@ app.delete("/api/meetings/:mid", requireStaff("meetings.manage"), async (req, re
   const mid = Number(req.params.mid);
   const m = await row("SELECT * FROM meetings WHERE id=?", [mid]);
   if (!m) return res.status(404).json({ error: "Not found" });
-  await execute("DELETE FROM meeting_participants WHERE meeting_id=?", [mid]);
-  await execute("DELETE FROM meeting_join_requests WHERE meeting_id=?", [mid]);
-  await execute("DELETE FROM meetings WHERE id=?", [mid]);
+  await batch([
+    ...["meeting_participants", "meeting_join_requests"].map((table) => `DELETE FROM ${table} WHERE meeting_id=${m.id}`),
+    `DELETE FROM meetings WHERE id=${m.id}`,
+  ]);
   await audit(req, "MEETING_DELETE", `Meeting '${m.title}' deleted`);
   res.json({ ok: true });
 });
@@ -1272,19 +1276,62 @@ app.post("/api/project-files/sign", requireLogin(), async (req, res) => {
 });
 
 app.post("/api/project-files", requireLogin(), async (req, res) => {
-  const b = req.body || {}, name = String(b.name || "").trim().slice(0, 200), key = String(b.key || "");
+  const b = req.body || {}, name = String(b.name || "").trim().slice(0, 200), key = String(b.key || ""), folder = Number(b.folder_id) || null;
   if (!name || !/^\d+-[0-9a-f]{8}-[A-Za-z0-9._-]+$/.test(key)) return res.status(400).json({ error: "Invalid upload" });
+  if (folder && !(await row("SELECT id FROM project_folders WHERE id=?", [folder]))) return res.status(400).json({ error: "That folder no longer exists" });
   if (!(await projectFileExists(key))) return res.status(400).json({ error: "The file did not finish uploading" });
   const r = await row(
-    "INSERT INTO project_files(name,stored,size,mime,uploaded_by,uploader,ts) VALUES(?,?,?,?,?,?,?) RETURNING id",
-    [name, key, Math.max(0, Math.floor(Number(b.size) || 0)), String(b.type || "").slice(0, 120), req.user.id, req.user.name, nowTs()]
+    "INSERT INTO project_files(name,stored,size,mime,uploaded_by,uploader,ts,folder_id) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+    [name, key, Math.max(0, Math.floor(Number(b.size) || 0)), String(b.type || "").slice(0, 120), req.user.id, req.user.name, nowTs(), folder]
   );
   await audit(req, "FILE_UPLOAD", `Uploaded project file ${name}`);
   res.json({ ok: true, id: r.id });
 });
 
 app.get("/api/project-files", requireLogin(), async (req, res) => {
-  res.json(await rows("SELECT id,name,size,mime,uploaded_by,uploader,ts FROM project_files ORDER BY id DESC"));
+  res.json(await rows("SELECT id,name,size,mime,uploaded_by,uploader,ts,folder_id FROM project_files ORDER BY id DESC"));
+});
+
+// ----------------------------------------------------------------- project folders
+const folderName = (v) => String(v || "").trim().replace(/\s+/g, " ").slice(0, 80);
+const folderTaken = (name, except = 0) => row("SELECT id FROM project_folders WHERE lower(name)=lower(?) AND id!=?", [name, except]);
+// the person who made a folder, or any admin / manager, may rename or delete it
+async function ownFolder(req, res) {
+  const f = await row("SELECT * FROM project_folders WHERE id=?", [Number(req.params.id) || 0]);
+  if (!f) { res.status(404).json({ error: "Folder not found" }); return null; }
+  if (req.user.role === "employee" && f.created_by !== req.user.id) { res.status(403).json({ error: "You can only change folders you created" }); return null; }
+  return f;
+}
+
+app.get("/api/project-folders", requireLogin(), async (req, res) => {
+  res.json(await rows("SELECT id,name,created_by,creator,ts FROM project_folders ORDER BY lower(name)"));
+});
+app.post("/api/project-folders", requireLogin(), async (req, res) => {
+  const name = folderName((req.body || {}).name);
+  if (!name) return res.status(400).json({ error: "Folder name is required" });
+  if (await folderTaken(name)) return res.status(400).json({ error: "A folder with that name already exists" });
+  const r = await row("INSERT INTO project_folders(name,created_by,creator,ts) VALUES(?,?,?,?) RETURNING id", [name, req.user.id, req.user.name, nowTs()]);
+  await audit(req, "FOLDER_CREATE", `Created project folder ${name}`);
+  res.json({ ok: true, id: r.id });
+});
+app.put("/api/project-folders/:id", requireLogin(), async (req, res) => {
+  const f = await ownFolder(req, res);
+  if (!f) return;
+  const name = folderName((req.body || {}).name);
+  if (!name) return res.status(400).json({ error: "Folder name is required" });
+  if (await folderTaken(name, f.id)) return res.status(400).json({ error: "A folder with that name already exists" });
+  await execute("UPDATE project_folders SET name=? WHERE id=?", [name, f.id]);
+  await audit(req, "FOLDER_RENAME", `Renamed project folder ${f.name} to ${name}`);
+  res.json({ ok: true });
+});
+app.delete("/api/project-folders/:id", requireLogin(), async (req, res) => {
+  const f = await ownFolder(req, res);
+  if (!f) return;
+  // never throws files away with the folder: it has to be emptied first
+  if (await row("SELECT id FROM project_files WHERE folder_id=? LIMIT 1", [f.id])) return res.status(400).json({ error: "Delete the files in this folder first" });
+  await execute("DELETE FROM project_folders WHERE id=?", [f.id]);
+  await audit(req, "FOLDER_DELETE", `Deleted project folder ${f.name}`);
+  res.json({ ok: true });
 });
 
 app.get("/api/project-files/:id/download", requireLogin(), async (req, res) => {
@@ -1297,14 +1344,17 @@ app.delete("/api/project-files/:id", requireLogin(), async (req, res) => {
   const f = await row("SELECT * FROM project_files WHERE id=?", [req.params.id]);
   if (!f) return res.status(404).json({ error: "File not found" });
   if (req.user.role === "employee" && f.uploaded_by !== req.user.id) return res.status(403).json({ error: "You can only delete files you uploaded" });
-  await removeProjectFiles([f.stored]);
   await execute("DELETE FROM project_files WHERE id=?", [f.id]);
-  await audit(req, "FILE_DELETE", `Deleted project file ${f.name}`);
+  await Promise.all([
+    removeProjectFiles([f.stored]).catch((e) => console.error("Could not remove stored project file", f.stored, e)),
+    audit(req, "FILE_DELETE", `Deleted project file ${f.name}`),
+  ]);
   res.json({ ok: true });
 });
 
 require("./org")(app); // directory, org chart, teams
 require("./chat")(app); // direct messages and group chat
+require("./notify")(app); // what is waiting for you (top bar bell)
 
 // Catches anything else thrown/rejected by a route (the async-handler wrapper above turns
 // a rejected promise into this, instead of an unhandled rejection that crashes the function).

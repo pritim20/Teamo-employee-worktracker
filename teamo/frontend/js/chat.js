@@ -9,6 +9,7 @@ T.chatBadge = async () => {
   if (!link || document.hidden) return;
   try {
     const n = await T.api("/api/chat/summary"), total = n.unread + n.invites + n.requests;
+    T.setChatCounts?.(n);
     let b = link.querySelector(".nbadge");
     if (!total) return b?.remove();
     if (!b) { b = document.createElement("i"); b.className = "nbadge"; link.appendChild(b); }
@@ -22,6 +23,12 @@ T.onChatPing = () => {
     const root = document.querySelector("[data-chat]");
     if (root && !document.hidden) root.refresh(true).finally(T.chatBadge); else T.chatBadge();
   }, 250);
+};
+// opens the chat page on one of its sections (used by the notification bell)
+T.openChatSection = (section) => {
+  chatSection = section;
+  if (location.hash !== "#chat") location.hash = "chat";
+  else document.querySelector(`[data-tabs] [data-s="${section}"]`)?.click();
 };
 T.startChatBadge = () => { T.chatBadge(); setInterval(T.chatBadge, 30000); };
 
@@ -127,7 +134,7 @@ T.chatView = async (el) => {
   /* ---- conversation ---- */
   const drawHead = () => {
     const o = open;
-    $("head").innerHTML = o ? `${o.kind === "dm" ? T.avatar(o.peer || { name: o.name }) : ""}<div style="min-width:0"><h3>${T.esc(o.name)}</h3><span class="muted small">${o.kind === "dm" ? T.esc(o.peer ? `${T.jobRole(o.peer)}${o.peer.designation ? " · " + o.peer.designation : ""}` : "") : `${o.members.length} member${o.members.length === 1 ? "" : "s"}${o.member ? "" : " · you're viewing as admin"}`}</span></div><div class="grow"></div>
+    $("head").innerHTML = o ? `${o.kind === "dm" ? T.avatar(o.peer || { name: o.name }) : ""}<div style="min-width:0"><h3>${T.esc(o.name)}</h3><span class="muted small">${o.kind === "dm" ? T.esc(o.peer ? `${T.roleName(o.peer)}${o.peer.designation ? " · " + o.peer.designation : ""}` : "") : `${o.members.length} member${o.members.length === 1 ? "" : "s"}${o.member ? "" : " · you're viewing as admin"}`}</span></div><div class="grow"></div>
       ${o.kind === "dm" ? "" : `${btn('data-act="members"', `${T.icon("users")}Members`)}${o.can_manage ? btn('data-act="share"', "Share link") : ""}
       ${o.can_rename ? `<button type="button" class="btn btn-icon" data-act="rename" title="Rename group" aria-label="Rename group">${T.icon("edit")}</button>` : ""}
       ${o.can_leave ? `<button type="button" class="btn btn-icon" data-act="leave" title="Leave group" aria-label="Leave group">${T.icon("logout")}</button>` : ""}
@@ -229,7 +236,7 @@ T.chatView = async (el) => {
   };
 
   /* ---- dialogs ---- */
-  const line = (p, right = "") => `<div class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.jobRole(p))}${p.designation ? " · " + T.esc(p.designation) : ""}</small></span>${right}</div>`;
+  const line = (p, right = "") => `<div class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.roleName(p))}${p.designation ? " · " + T.esc(p.designation) : ""}</small></span>${right}</div>`;
   const newDm = () => {
     let ov;
     const others = data.people.filter((p) => p.id !== T.me.user.id);
@@ -245,7 +252,7 @@ T.chatView = async (el) => {
   };
   const newGroup = async () => {
     const f = await T.modal({ title: "New chat group", submit: "Create group", body: `<div class="form-grid">${T.field("Group name", "name", "", "text", "full required maxlength='80'")}
-      <div class="field full"><label>Members</label><div class="chat-picks">${data.people.filter((p) => p.id !== T.me.user.id).map((p) => `<label class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.jobRole(p))}</small></span><input type="checkbox" name="members[]" value="${p.id}"></label>`).join("") || '<span class="muted">Nobody else to add yet</span>'}</div></div></div>` });
+      <div class="field full"><label>Members</label><div class="chat-picks">${data.people.filter((p) => p.id !== T.me.user.id).map((p) => `<label class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.roleName(p))}</small></span><input type="checkbox" name="members[]" value="${p.id}"></label>`).join("") || '<span class="muted">Nobody else to add yet</span>'}</div></div></div>` });
     if (!f) return;
     const r = await act(() => api("/groups", "POST", f), "Group created");
     if (r) { chatSection = "groups"; await loadData(); select(r.id); }
@@ -255,7 +262,7 @@ T.chatView = async (el) => {
     if (!data.invitable.length) return T.toast("Create a group first, under My groups", "err");
     const choices = (gid) => {
       const g = data.invitable.find((x) => x.id === gid), taken = new Set([...g.member_ids, ...data.sent_invites.filter((i) => i.group_id === gid).map((i) => i.user_id)]);
-      return data.people.filter((p) => !taken.has(p.id) && p.id !== T.me.user.id).map((p) => `<label class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.jobRole(p))}${p.designation ? " · " + T.esc(p.designation) : ""}</small></span><input type="checkbox" name="members[]" value="${p.id}"></label>`).join("")
+      return data.people.filter((p) => !taken.has(p.id) && p.id !== T.me.user.id).map((p) => `<label class="chat-pick">${T.avatar(p, "sm")}<span><b>${T.esc(p.name)}</b><small class="muted">${T.esc(T.roleName(p))}${p.designation ? " · " + T.esc(p.designation) : ""}</small></span><input type="checkbox" name="members[]" value="${p.id}"></label>`).join("")
         || '<div class="muted small">Everyone is already in this group or invited to it.</div>';
     };
     const first = data.invitable.find((g) => g.id === chatId) || data.invitable[0];
@@ -275,7 +282,7 @@ T.chatView = async (el) => {
     const body = () => {
       const inside = new Set(open.members.map((m) => m.id)), asked = new Set(open.invited.map((m) => m.id));
       const others = data.people.filter((p) => !inside.has(p.id) && !asked.has(p.id));
-      const choose = (attr, label) => `<select class="input" ${attr}><option value="">${label}</option>${others.map((p) => `<option value="${p.id}">${T.esc(p.name)} — ${T.esc(T.jobRole(p))}</option>`).join("")}</select>`;
+      const choose = (attr, label) => `<select class="input" ${attr}><option value="">${label}</option>${others.map((p) => `<option value="${p.id}">${T.esc(p.name)} — ${T.esc(T.roleName(p))}</option>`).join("")}</select>`;
       return `${open.can_manage ? `<div class="chat-add">${choose("data-addm", "Add a member now…")}${choose("data-invite", "Send an invitation…")}</div>` : ""}
         <div class="chat-picks">${open.members.map((m) => line({ ...m, designation: m.id === open.lead_id ? "Leads this team" : m.designation },
           (m.id !== T.me.user.id ? btn(`data-dm="${m.id}"`, "Message") : "") + (open.can_manage && m.id !== T.me.user.id ? btn(`data-rmm="${m.id}"`, "Remove") : ""))).join("")}

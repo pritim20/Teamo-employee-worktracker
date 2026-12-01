@@ -35,7 +35,7 @@ function mount(app) {
   // ---- shared loaders -------------------------------------------------------------------------
   async function loadAll(includeInactive = false) {
     const [users, teams, members, tasks, inMeet] = await Promise.all([
-      rows(`SELECT id,name,email,personal_email,phone,address,gender,role,job_role,designation,status,color,photo,reports_to,joined,active FROM users WHERE approval='approved'${includeInactive ? "" : " AND active=1"} ORDER BY name`),
+      rows(`SELECT id,name,email,personal_email,phone,address,gender,role,designation,status,color,photo,reports_to,joined,active FROM users WHERE approval='approved'${includeInactive ? "" : " AND active=1"} ORDER BY name`),
       rows("SELECT * FROM teams ORDER BY name"),
       rows("SELECT * FROM team_members"),
       rows("SELECT assigned_to uid, project, status, COUNT(*) n FROM tasks WHERE assigned_to IS NOT NULL GROUP BY assigned_to, project, status"),
@@ -62,7 +62,7 @@ function mount(app) {
 
   const canSeeContact = (req, perms, target) =>
     req.user.id === target.id || (["admin", "manager"].includes(req.user.role) && perms.includes("employees.view") && !(req.user.role === "manager" && target.role === "admin"));
-  const brief = (u) => u && ({ id: u.id, name: u.name, role: u.role, job_role: u.job_role, designation: u.designation, color: u.color, photo: u.photo, live_status: u.live_status, is_lead: u.is_lead });
+  const brief = (u) => u && ({ id: u.id, name: u.name, role: u.role, designation: u.designation, color: u.color, photo: u.photo, live_status: u.live_status, is_lead: u.is_lead });
   const professional = (u, byId) => ({
     ...brief(u), teams: u.teams.map((t) => t.name), projects: u.projects,
     reports_to: u.reports_to && byId.has(u.reports_to) ? brief(byId.get(u.reports_to)) : null,
@@ -81,20 +81,20 @@ function mount(app) {
   });
 
   // Everything on one person's profile in a single database round trip (JSON built in SQL).
-  const BRIEF = "id,name,role,job_role,designation,color,photo,status";
+  const BRIEF = "id,name,role,designation,color,photo,status";
   app.get("/api/org/people/:id", need("directory.view"), async (req, res) => {
     const uid = Number(req.params.id);
     if (!Number.isInteger(uid)) return res.status(404).json({ error: "Person not found" });
     const t = nowTime();
     const { rows: [r] } = await pool.query(`SELECT json_build_object(
       'person', (SELECT row_to_json(x) FROM (SELECT ${BRIEF},reports_to,joined,email,personal_email,phone,address,gender FROM users WHERE id=$1 AND approval='approved' AND active=1) x),
-      'boss', (SELECT row_to_json(x) FROM (SELECT b.id,b.name,b.role,b.job_role,b.designation,b.color,b.photo,b.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=b.id) is_lead FROM users u JOIN users b ON b.id=u.reports_to WHERE u.id=$1 AND b.active=1) x),
-      'reports', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT r.id,r.name,r.role,r.job_role,r.designation,r.color,r.photo,r.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=r.id) is_lead,
+      'boss', (SELECT row_to_json(x) FROM (SELECT b.id,b.name,b.role,b.designation,b.color,b.photo,b.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=b.id) is_lead FROM users u JOIN users b ON b.id=u.reports_to WHERE u.id=$1 AND b.active=1) x),
+      'reports', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT r.id,r.name,r.role,r.designation,r.color,r.photo,r.status,EXISTS(SELECT 1 FROM teams WHERE lead_id=r.id) is_lead,
           (SELECT COALESCE(json_agg(DISTINCT k.project),'[]'::json) FROM tasks k WHERE k.assigned_to=r.id AND k.status<>'Approved' AND k.project<>'') projects
           FROM users r WHERE r.reports_to=$1 AND r.approval='approved' AND r.active=1 ORDER BY r.name) x),
       'teams', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT tm.id,tm.name,tm.lead_id,
           (SELECT COUNT(*)::int FROM team_members m2 WHERE m2.team_id=tm.id) size,
-          l.name lead_name,l.job_role lead_job,l.designation lead_designation,l.color lead_color,l.photo lead_photo,l.role lead_role
+          l.name lead_name,l.designation lead_designation,l.color lead_color,l.photo lead_photo,l.role lead_role
           FROM teams tm LEFT JOIN users l ON l.id=tm.lead_id
           WHERE tm.id IN (SELECT team_id FROM team_members WHERE user_id=$1) OR tm.lead_id=$1 ORDER BY tm.name) x),
       'tasks', (SELECT COALESCE(json_agg(x),'[]'::json) FROM (SELECT project,status,COUNT(*)::int n FROM tasks WHERE assigned_to=$1 GROUP BY project,status) x),
@@ -104,7 +104,7 @@ function mount(app) {
     const j = r.j, u = j.person;
     if (!u) return res.status(404).json({ error: "Person not found" });
     const led = j.teams.filter((x) => x.lead_id === uid);
-    const lead = (x) => (x.lead_id ? { id: x.lead_id, name: x.lead_name, role: x.lead_role, job_role: x.lead_job, designation: x.lead_designation, color: x.lead_color, photo: x.lead_photo || "", is_lead: true } : null);
+    const lead = (x) => (x.lead_id ? { id: x.lead_id, name: x.lead_name, role: x.lead_role, designation: x.lead_designation, color: x.lead_color, photo: x.lead_photo || "", is_lead: true } : null);
     const projects = new Map();
     for (const k of j.tasks) {
       if (!k.project) continue;
@@ -116,7 +116,7 @@ function mount(app) {
     for (const k of j.tasks) tc[k.status] = (tc[k.status] || 0) + k.n;
     const live = j.in_meeting || u.status === "In Meeting" ? "In Meeting" : u.status;
     const out = {
-      id: u.id, name: u.name, role: u.role, job_role: u.job_role, designation: u.designation, color: u.color, photo: u.photo || "",
+      id: u.id, name: u.name, role: u.role, designation: u.designation, color: u.color, photo: u.photo || "",
       live_status: live, is_lead: led.length > 0, joined: u.joined,
       reports_to: j.boss ? { ...j.boss, photo: j.boss.photo || "", live_status: j.boss.status } : null,
       projects: [...projects.values()].sort((a, b) => b.open - a.open || a.name.localeCompare(b.name)),
