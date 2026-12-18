@@ -123,7 +123,6 @@ const meetingRow = (m) => `<div class="li"><div class="time-chip">${T.fmtTime(m.
 
 /* ---------------- Dashboard ---------------- */
 V.dashboard = async (el) => {
-  const at = Date.now();
   const [d, team] = await Promise.all([T.api("/api/me/dashboard"), T.api("/api/me/team").catch(() => [])]);
   const hour = T.now().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -135,16 +134,12 @@ V.dashboard = async (el) => {
       <p>${d.user.designation ? T.esc(d.user.designation) + " — you" : "You"} have ${open} open task${open === 1 ? "" : "s"} and ${d.meetings.length} meeting${d.meetings.length === 1 ? "" : "s"} today.</p></div>
       ${next ? `<div style="background:rgba(255,255,255,.14);padding:12px 16px;border-radius:14px;position:relative"><div class="small" style="opacity:.8">${next.state === "In Progress" ? "Happening now" : "Up next"}</div><b>${T.esc(next.title)}</b><div class="small">${T.fmtTime(next.start_time)} · ${T.esc(next.location)}</div></div>` : ""}</div></div>
 
-    <div class="grid g-3">
-      ${T.stat("Today's attendance", d.attendance?.check_in ? timer(d.attendance, d.shift_hours, at, "worked") : (d.attendance?.status || "—"), "check", "green", d.attendance ? T.badge(d.attendance.check_out ? "Logged out" : d.attendance.status) : "Not marked yet")}
+    <div class="grid g-2">
       ${T.stat("Today's tasks", `${done}/${d.tasks.length}`, "list", "indigo", `${open} remaining`)}
       ${T.stat("Meetings today", d.meetings.length, "video", "pink", next ? `Next: ${T.fmtTime(next.start_time)}` : "No more today")}
     </div>
 
-<div class="grid dash-mid dash-two">
-      <div class="card"><div class="card-h"><h3>Today's attendance</h3><span class="hint">${T.now().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</span></div>${punchCard(d.attendance, d.shift_hours, at)}</div>
-        <div class="card"><div class="card-h"><h3>My task progress</h3></div>${T.donut([{ label: "Assigned", value: d.task_counts.Assigned, color: "#f59e0b" }, { label: "In Progress", value: d.task_counts["In Progress"], color: "#3b82f6" }, { label: "Submitted", value: d.task_counts.Submitted, color: "#8b5cf6" }, { label: "Approved", value: d.task_counts.Approved, color: "#10b981" }], "Tasks")}</div>
-    </div>
+    <div class="card"><div class="card-h"><h3>My task progress</h3></div>${T.donut([{ label: "Assigned", value: d.task_counts.Assigned, color: "#f59e0b" }, { label: "In Progress", value: d.task_counts["In Progress"], color: "#3b82f6" }, { label: "Submitted", value: d.task_counts.Submitted, color: "#8b5cf6" }, { label: "Approved", value: d.task_counts.Approved, color: "#10b981" }], "Tasks")}</div>
 
     <div class="grid dash-fill dash-three">
       <div class="card fit"><div class="card-h"><h3>Today's tasks</h3><a class="hint" href="#tasks">All tasks</a></div><div class="list scroll" data-fit="dash-tasks">${d.tasks.map(taskLine).join("") || '<div class="empty">No tasks due today 🎉</div>'}</div></div>
@@ -285,7 +280,6 @@ T.boot("employee", (me) => {
     me, tagline: "Employee Workspace", views: V,
     nav: [
       { id: "dashboard", label: "Dashboard", icon: "grid", refresh: 60000 },
-      { id: "attendance", label: "Attendance", icon: "check", refresh: 60000 },
       { id: "tasks", label: "My Tasks", icon: "list" },
       { id: "meetings", label: "Meetings", icon: "video" },
       { id: "organization", label: "Organization", icon: "network", perm: "directory.view", sub: "Employee directory, organization chart and teams" },

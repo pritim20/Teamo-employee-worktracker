@@ -14,7 +14,6 @@ V.dashboard = async (el) => {
   const d = await T.api("/api/admin/dashboard");
   const hour = T.now().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const rate = d.total ? Math.round((d.present / d.total) * 100) : 0;
   el.innerHTML = `<div class="dash">
     <div class="card hero"><div class="row between wrap">
       <div><h2>${greet}, ${T.esc(ME.user.name.split(" ")[0])} 👋</h2>
@@ -23,14 +22,12 @@ V.dashboard = async (el) => {
       ${can("meetings.manage") ? `<a class="btn" href="#meetings" style="background:#fff;color:#4f46e5;border:none">${T.icon("video")}Schedule meeting</a>` : ""}</div>
     </div></div>
 
-    <div class="grid g-3">
+    <div class="grid g-2">
       ${T.stat("Total Employees", d.total, "users", "indigo")}
-      ${T.stat("Present Today", d.present, "check", "green", `<b style="color:var(--green)">${rate}%</b> attendance`)}
       ${T.stat("In Meeting", d.in_meeting, "video", "pink", `${d.meetings_today.length} meetings scheduled today`)}
     </div>
 
     <div class="grid dash-mid">
-      <div class="card"><div class="card-h"><h3>Attendance – last 7 days</h3><span class="hint">Employees present</span></div>${T.bars(d.week)}</div>
       <div class="card"><div class="card-h"><h3>Task overview</h3></div>
         ${T.donut([{ label: "Assigned", value: d.task_stats.Assigned, color: "#f59e0b" }, { label: "In Progress", value: d.task_stats["In Progress"], color: "#3b82f6" }, { label: "Submitted", value: d.task_stats.Submitted, color: "#8b5cf6" }, { label: "Approved", value: d.task_stats.Approved, color: "#10b981" }], "Tasks")}</div>
         <div class="card fit"><div class="card-h"><h3>Today's meetings</h3><a class="hint" href="#meetings">View all</a></div>
@@ -469,7 +466,6 @@ T.boot("admin", async (me) => {
       { id: "organization", label: "Employee Management", icon: "users", perm: "directory.view", title: "Employee Management" },
       { id: "chat", label: "Chat", icon: "chat", perm: "directory.view" },
       { id: "tasks", label: "Task Management", icon: "list", perm: "tasks.manage" },
-      { id: "attendance", label: "Attendance", icon: "check", perm: "attendance.manage" },
       { id: "meetings", label: "Meeting Management", icon: "video", perm: "meetings.manage" },
       { id: "reports", label: "Reports & Analytics", icon: "chart", perm: "reports.view" },
       { id: "settings", label: "Settings", icon: "cog" },
